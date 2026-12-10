@@ -1,0 +1,52 @@
+﻿
+=== 1. 枚举与版本 ===
+schema_version: 1.0
+证据状态: OBSERVED / DERIVED / INFERRED / UNKNOWN
+任务状态: CREATED / VALIDATING / READY / RUNNING / NEEDS_APPROVAL / PAUSED / SUCCEEDED / FAILED / REJECTED / CANCELLED
+
+=== 2. 证据校验 ===
+合法证据: true
+非法证据被拒: true → [
+  'INFERRED 必须说明 inference_basis',
+  'INFERRED 必须列出 alternatives',
+  'INFERRED 必须给出 verification'
+]
+
+=== 3. 任务状态机 ===
+  VALIDATING: ok
+  READY: ok
+  RUNNING: ok
+  SUCCEEDED: ok
+  终态后再迁移: 被拒（非法迁移：SUCCEEDED → RUNNING（允许：终态，无））
+  可恢复性: { ok: false, reason: '终态 SUCCEEDED 不可恢复；如需重跑请新建任务' }
+
+=== 4. 策略与审批 ===
+  未登记动作: {
+  decision: 'DENY',
+  reason_code: 'ACTION_NOT_REGISTERED',
+  policy_id: 'dsh-forge/policy@1',
+  scope: 'shell.exec',
+  expires_at: null
+}
+  写操作（未审批）: APPROVAL_MISSING
+  签发审批后: ALLOW
+  改参数重放: APPROVAL_PARAMS_CHANGED
+
+=== 5. 报告 ===
+报告构建: true
+# 分析报告：demo
+
+## 1. 分析对象
+
+| 项 | 值 |
+|---|---|
+| 名称 | demo |
+| 路径 | demo.apk |
+| SHA-256 | `aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa` |
+
+## 2. 工具版本
+
+…（完整渲染见 renderReport）
+
+完成：以上全部是纯本地契约运算，没有联网、没有执行外部工具、没有写文件。
+

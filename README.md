@@ -21,6 +21,15 @@
 
 </div>
 
+<div align="center">
+
+<img src="docs/demo/demo.svg" width="880" alt="深锻 dsh-forge 真实运行：非法证据被拒、跳步被拒、未登记动作 DENY、审批改参数失效、报告渲染" />
+
+<sub><b>真实 stdout 逐行回放</b> —— `node examples/run-demo.mjs` 的原样输出，不是示意动画。<br/>
+[原始日志](docs/demo/run-demo.log) 与渲染脚本 `dsh-forge/scripts/render-demo-svg.mjs` 都在仓库里，可一键复现。</sub>
+
+</div>
+
 ---
 
 ## 01 · 为什么需要一层"合集"
@@ -165,6 +174,10 @@ cd dsh-forge/dsh-forge
 
 node examples/run-demo.mjs   # 不装 DSH 也能跑：非法证据被拒 → 跳步被拒 → DENY → 审批失效 → 报告
 npm run check                # 结构 + 技能目录预检 + 环境 + 90 项测试
+
+# 重新生成上面那张演示图（两步：抓真实输出 → 渲染 SVG）
+node examples/run-demo.mjs > ../docs/demo/run-demo.log
+node scripts/render-demo-svg.mjs
 ```
 
 装进 DSH：
@@ -209,7 +222,7 @@ pnpm add link:<本目录绝对路径>
 | 结构校验 | ✅ 预设 16 行 · 三个 `!!js` 表达式零抛错 |
 | 平台 | ✅ Windows 11 x64 实测 · ⬜ Ubuntu / macOS 未验证 |
 | 与真实会话联调 | ⬜ 待重启验证（插件已装入 profile） |
-| 演示素材 | ⬜ 未放 GIF——没有真实运行画面就不放 |
+| 演示素材 | ✅ `docs/demo/demo.svg`（真实 stdout 逐行回放，可复现） |
 
 ## 09 · 文档
 
@@ -239,6 +252,6 @@ pnpm add link:<本目录绝对路径>
 
 **MIT © FGCGDroid**
 
-<sub>本仓库不含演示截图或 GIF：没有真实运行画面，就不放。</sub>
+<sub>上面的演示图由真实 stdout 渲染（`docs/demo/run-demo.log` → `docs/demo/demo.svg`），无需录屏软件即可复现。</sub>
 
 </div>

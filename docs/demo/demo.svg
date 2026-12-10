@@ -1,0 +1,169 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="880" height="1017" viewBox="0 0 880 1017" role="img" aria-label="深锻 dsh-forge 契约演示：真实运行输出逐行回放">
+  <title>深锻 · dsh-forge —— node examples/run-demo.mjs 的真实输出</title>
+  <style>
+    text{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,"Liberation Mono",monospace;font-size:12px;white-space:pre}
+    .title{font-family:ui-sans-serif,system-ui,-apple-system,"Segoe UI",sans-serif;font-size:12px;fill:#8b949e}
+@keyframes reveal-0{0%,0.00%{opacity:0}1.20%{opacity:1}95%{opacity:1}100%{opacity:0}}
+@keyframes reveal-1{0%,1.41%{opacity:0}2.61%{opacity:1}95%{opacity:1}100%{opacity:0}}
+@keyframes reveal-2{0%,2.82%{opacity:0}4.02%{opacity:1}95%{opacity:1}100%{opacity:0}}
+@keyframes reveal-3{0%,4.23%{opacity:0}5.43%{opacity:1}95%{opacity:1}100%{opacity:0}}
+@keyframes reveal-4{0%,5.63%{opacity:0}6.83%{opacity:1}95%{opacity:1}100%{opacity:0}}
+@keyframes reveal-5{0%,7.04%{opacity:0}8.24%{opacity:1}95%{opacity:1}100%{opacity:0}}
+@keyframes reveal-6{0%,8.45%{opacity:0}9.65%{opacity:1}95%{opacity:1}100%{opacity:0}}
+@keyframes reveal-7{0%,9.86%{opacity:0}11.06%{opacity:1}95%{opacity:1}100%{opacity:0}}
+@keyframes reveal-8{0%,11.27%{opacity:0}12.47%{opacity:1}95%{opacity:1}100%{opacity:0}}
+@keyframes reveal-9{0%,12.68%{opacity:0}13.88%{opacity:1}95%{opacity:1}100%{opacity:0}}
+@keyframes reveal-10{0%,14.08%{opacity:0}15.28%{opacity:1}95%{opacity:1}100%{opacity:0}}
+@keyframes reveal-11{0%,15.49%{opacity:0}16.69%{opacity:1}95%{opacity:1}100%{opacity:0}}
+@keyframes reveal-12{0%,16.90%{opacity:0}18.10%{opacity:1}95%{opacity:1}100%{opacity:0}}
+@keyframes reveal-13{0%,18.31%{opacity:0}19.51%{opacity:1}95%{opacity:1}100%{opacity:0}}
+@keyframes reveal-14{0%,19.72%{opacity:0}20.92%{opacity:1}95%{opacity:1}100%{opacity:0}}
+@keyframes reveal-15{0%,21.13%{opacity:0}22.33%{opacity:1}95%{opacity:1}100%{opacity:0}}
+@keyframes reveal-16{0%,22.54%{opacity:0}23.74%{opacity:1}95%{opacity:1}100%{opacity:0}}
+@keyframes reveal-17{0%,23.94%{opacity:0}25.14%{opacity:1}95%{opacity:1}100%{opacity:0}}
+@keyframes reveal-18{0%,25.35%{opacity:0}26.55%{opacity:1}95%{opacity:1}100%{opacity:0}}
+@keyframes reveal-19{0%,26.76%{opacity:0}27.96%{opacity:1}95%{opacity:1}100%{opacity:0}}
+@keyframes reveal-20{0%,28.17%{opacity:0}29.37%{opacity:1}95%{opacity:1}100%{opacity:0}}
+@keyframes reveal-21{0%,29.58%{opacity:0}30.78%{opacity:1}95%{opacity:1}100%{opacity:0}}
+@keyframes reveal-22{0%,30.99%{opacity:0}32.19%{opacity:1}95%{opacity:1}100%{opacity:0}}
+@keyframes reveal-23{0%,32.39%{opacity:0}33.59%{opacity:1}95%{opacity:1}100%{opacity:0}}
+@keyframes reveal-24{0%,33.80%{opacity:0}35.00%{opacity:1}95%{opacity:1}100%{opacity:0}}
+@keyframes reveal-25{0%,35.21%{opacity:0}36.41%{opacity:1}95%{opacity:1}100%{opacity:0}}
+@keyframes reveal-26{0%,36.62%{opacity:0}37.82%{opacity:1}95%{opacity:1}100%{opacity:0}}
+@keyframes reveal-27{0%,38.03%{opacity:0}39.23%{opacity:1}95%{opacity:1}100%{opacity:0}}
+@keyframes reveal-28{0%,39.44%{opacity:0}40.64%{opacity:1}95%{opacity:1}100%{opacity:0}}
+@keyframes reveal-29{0%,40.85%{opacity:0}42.05%{opacity:1}95%{opacity:1}100%{opacity:0}}
+@keyframes reveal-30{0%,42.25%{opacity:0}43.45%{opacity:1}95%{opacity:1}100%{opacity:0}}
+@keyframes reveal-31{0%,43.66%{opacity:0}44.86%{opacity:1}95%{opacity:1}100%{opacity:0}}
+@keyframes reveal-32{0%,45.07%{opacity:0}46.27%{opacity:1}95%{opacity:1}100%{opacity:0}}
+@keyframes reveal-33{0%,46.48%{opacity:0}47.68%{opacity:1}95%{opacity:1}100%{opacity:0}}
+@keyframes reveal-34{0%,47.89%{opacity:0}49.09%{opacity:1}95%{opacity:1}100%{opacity:0}}
+@keyframes reveal-35{0%,49.30%{opacity:0}50.50%{opacity:1}95%{opacity:1}100%{opacity:0}}
+@keyframes reveal-36{0%,50.70%{opacity:0}51.90%{opacity:1}95%{opacity:1}100%{opacity:0}}
+@keyframes reveal-37{0%,52.11%{opacity:0}53.31%{opacity:1}95%{opacity:1}100%{opacity:0}}
+@keyframes reveal-38{0%,53.52%{opacity:0}54.72%{opacity:1}95%{opacity:1}100%{opacity:0}}
+@keyframes reveal-39{0%,54.93%{opacity:0}56.13%{opacity:1}95%{opacity:1}100%{opacity:0}}
+@keyframes reveal-40{0%,56.34%{opacity:0}57.54%{opacity:1}95%{opacity:1}100%{opacity:0}}
+@keyframes reveal-41{0%,57.75%{opacity:0}58.95%{opacity:1}95%{opacity:1}100%{opacity:0}}
+@keyframes reveal-42{0%,59.15%{opacity:0}60.35%{opacity:1}95%{opacity:1}100%{opacity:0}}
+@keyframes reveal-43{0%,60.56%{opacity:0}61.76%{opacity:1}95%{opacity:1}100%{opacity:0}}
+@keyframes reveal-44{0%,61.97%{opacity:0}63.17%{opacity:1}95%{opacity:1}100%{opacity:0}}
+@keyframes reveal-45{0%,63.38%{opacity:0}64.58%{opacity:1}95%{opacity:1}100%{opacity:0}}
+@keyframes reveal-46{0%,64.79%{opacity:0}65.99%{opacity:1}95%{opacity:1}100%{opacity:0}}
+@keyframes reveal-47{0%,66.20%{opacity:0}67.40%{opacity:1}95%{opacity:1}100%{opacity:0}}
+@keyframes reveal-48{0%,67.61%{opacity:0}68.81%{opacity:1}95%{opacity:1}100%{opacity:0}}
+@keyframes reveal-49{0%,69.01%{opacity:0}70.21%{opacity:1}95%{opacity:1}100%{opacity:0}}
+@keyframes reveal-50{0%,70.42%{opacity:0}71.62%{opacity:1}95%{opacity:1}100%{opacity:0}}
+  .l0{animation:reveal-0 10.65s steps(1,end) infinite}
+  .l1{animation:reveal-1 10.65s steps(1,end) infinite}
+  .l2{animation:reveal-2 10.65s steps(1,end) infinite}
+  .l3{animation:reveal-3 10.65s steps(1,end) infinite}
+  .l4{animation:reveal-4 10.65s steps(1,end) infinite}
+  .l5{animation:reveal-5 10.65s steps(1,end) infinite}
+  .l6{animation:reveal-6 10.65s steps(1,end) infinite}
+  .l7{animation:reveal-7 10.65s steps(1,end) infinite}
+  .l8{animation:reveal-8 10.65s steps(1,end) infinite}
+  .l9{animation:reveal-9 10.65s steps(1,end) infinite}
+  .l10{animation:reveal-10 10.65s steps(1,end) infinite}
+  .l11{animation:reveal-11 10.65s steps(1,end) infinite}
+  .l12{animation:reveal-12 10.65s steps(1,end) infinite}
+  .l13{animation:reveal-13 10.65s steps(1,end) infinite}
+  .l14{animation:reveal-14 10.65s steps(1,end) infinite}
+  .l15{animation:reveal-15 10.65s steps(1,end) infinite}
+  .l16{animation:reveal-16 10.65s steps(1,end) infinite}
+  .l17{animation:reveal-17 10.65s steps(1,end) infinite}
+  .l18{animation:reveal-18 10.65s steps(1,end) infinite}
+  .l19{animation:reveal-19 10.65s steps(1,end) infinite}
+  .l20{animation:reveal-20 10.65s steps(1,end) infinite}
+  .l21{animation:reveal-21 10.65s steps(1,end) infinite}
+  .l22{animation:reveal-22 10.65s steps(1,end) infinite}
+  .l23{animation:reveal-23 10.65s steps(1,end) infinite}
+  .l24{animation:reveal-24 10.65s steps(1,end) infinite}
+  .l25{animation:reveal-25 10.65s steps(1,end) infinite}
+  .l26{animation:reveal-26 10.65s steps(1,end) infinite}
+  .l27{animation:reveal-27 10.65s steps(1,end) infinite}
+  .l28{animation:reveal-28 10.65s steps(1,end) infinite}
+  .l29{animation:reveal-29 10.65s steps(1,end) infinite}
+  .l30{animation:reveal-30 10.65s steps(1,end) infinite}
+  .l31{animation:reveal-31 10.65s steps(1,end) infinite}
+  .l32{animation:reveal-32 10.65s steps(1,end) infinite}
+  .l33{animation:reveal-33 10.65s steps(1,end) infinite}
+  .l34{animation:reveal-34 10.65s steps(1,end) infinite}
+  .l35{animation:reveal-35 10.65s steps(1,end) infinite}
+  .l36{animation:reveal-36 10.65s steps(1,end) infinite}
+  .l37{animation:reveal-37 10.65s steps(1,end) infinite}
+  .l38{animation:reveal-38 10.65s steps(1,end) infinite}
+  .l39{animation:reveal-39 10.65s steps(1,end) infinite}
+  .l40{animation:reveal-40 10.65s steps(1,end) infinite}
+  .l41{animation:reveal-41 10.65s steps(1,end) infinite}
+  .l42{animation:reveal-42 10.65s steps(1,end) infinite}
+  .l43{animation:reveal-43 10.65s steps(1,end) infinite}
+  .l44{animation:reveal-44 10.65s steps(1,end) infinite}
+  .l45{animation:reveal-45 10.65s steps(1,end) infinite}
+  .l46{animation:reveal-46 10.65s steps(1,end) infinite}
+  .l47{animation:reveal-47 10.65s steps(1,end) infinite}
+  .l48{animation:reveal-48 10.65s steps(1,end) infinite}
+  .l49{animation:reveal-49 10.65s steps(1,end) infinite}
+  .l50{animation:reveal-50 10.65s steps(1,end) infinite}
+  </style>
+  <rect x="0.5" y="0.5" width="879" height="1016" rx="10" fill="#0d1117" stroke="#30363d"/>
+  <path d="M0.5 10a10 10 0 0 1 10-10h859a10 10 0 0 1 10 10v24H0.5z" fill="#161b22"/>
+  <circle cx="20" cy="17" r="5" fill="#ff5f56"/>
+  <circle cx="38" cy="17" r="5" fill="#ffbd2e"/>
+  <circle cx="56" cy="17" r="5" fill="#27c93f"/>
+  <text class="title" x="440" y="21" text-anchor="middle">node examples/run-demo.mjs</text>
+  <text class="l0" xml:space="preserve" x="18" y="48" fill="#484f58">﻿</text>
+  <text class="l1" xml:space="preserve" x="18" y="67" fill="#58a6ff">=== 1. 枚举与版本 ===</text>
+  <text class="l2" xml:space="preserve" x="18" y="86" fill="#c9d1d9">schema_version: 1.0</text>
+  <text class="l3" xml:space="preserve" x="18" y="105" fill="#c9d1d9">证据状态: OBSERVED / DERIVED / INFERRED / UNKNOWN</text>
+  <text class="l4" xml:space="preserve" x="18" y="124" fill="#c9d1d9">任务状态: CREATED / VALIDATING / READY / RUNNING / NEEDS_APPROVAL / PAUSED / SUCCEEDED / FAILED / REJECTED / CANCELLED</text>
+  <text class="l5" xml:space="preserve" x="18" y="143" fill="#484f58"> </text>
+  <text class="l6" xml:space="preserve" x="18" y="162" fill="#58a6ff">=== 2. 证据校验 ===</text>
+  <text class="l7" xml:space="preserve" x="18" y="181" fill="#c9d1d9">合法证据: true</text>
+  <text class="l8" xml:space="preserve" x="18" y="200" fill="#c9d1d9">非法证据被拒: true → [</text>
+  <text class="l9" xml:space="preserve" x="18" y="219" fill="#f85149">  'INFERRED 必须说明 inference_basis',</text>
+  <text class="l10" xml:space="preserve" x="18" y="238" fill="#f85149">  'INFERRED 必须列出 alternatives',</text>
+  <text class="l11" xml:space="preserve" x="18" y="257" fill="#f85149">  'INFERRED 必须给出 verification'</text>
+  <text class="l12" xml:space="preserve" x="18" y="276" fill="#c9d1d9">]</text>
+  <text class="l13" xml:space="preserve" x="18" y="295" fill="#484f58"> </text>
+  <text class="l14" xml:space="preserve" x="18" y="314" fill="#58a6ff">=== 3. 任务状态机 ===</text>
+  <text class="l15" xml:space="preserve" x="18" y="333" fill="#c9d1d9">  VALIDATING: ok</text>
+  <text class="l16" xml:space="preserve" x="18" y="352" fill="#c9d1d9">  READY: ok</text>
+  <text class="l17" xml:space="preserve" x="18" y="371" fill="#c9d1d9">  RUNNING: ok</text>
+  <text class="l18" xml:space="preserve" x="18" y="390" fill="#c9d1d9">  SUCCEEDED: ok</text>
+  <text class="l19" xml:space="preserve" x="18" y="409" fill="#c9d1d9">  终态后再迁移: 被拒（非法迁移：SUCCEEDED → RUNNING（允许：终态，无））</text>
+  <text class="l20" xml:space="preserve" x="18" y="428" fill="#c9d1d9">  可恢复性: { ok: false, reason: '终态 SUCCEEDED 不可恢复；如需重跑请新建任务' }</text>
+  <text class="l21" xml:space="preserve" x="18" y="447" fill="#484f58"> </text>
+  <text class="l22" xml:space="preserve" x="18" y="466" fill="#58a6ff">=== 4. 策略与审批 ===</text>
+  <text class="l23" xml:space="preserve" x="18" y="485" fill="#c9d1d9">  未登记动作: {</text>
+  <text class="l24" xml:space="preserve" x="18" y="504" fill="#c9d1d9">  decision: 'DENY',</text>
+  <text class="l25" xml:space="preserve" x="18" y="523" fill="#c9d1d9">  reason_code: 'ACTION_NOT_REGISTERED',</text>
+  <text class="l26" xml:space="preserve" x="18" y="542" fill="#c9d1d9">  policy_id: 'dsh-forge/policy@1',</text>
+  <text class="l27" xml:space="preserve" x="18" y="561" fill="#c9d1d9">  scope: 'shell.exec',</text>
+  <text class="l28" xml:space="preserve" x="18" y="580" fill="#c9d1d9">  expires_at: null</text>
+  <text class="l29" xml:space="preserve" x="18" y="599" fill="#a5d6ff">}</text>
+  <text class="l30" xml:space="preserve" x="18" y="618" fill="#c9d1d9">  写操作（未审批）: APPROVAL_MISSING</text>
+  <text class="l31" xml:space="preserve" x="18" y="637" fill="#c9d1d9">  签发审批后: ALLOW</text>
+  <text class="l32" xml:space="preserve" x="18" y="656" fill="#c9d1d9">  改参数重放: APPROVAL_PARAMS_CHANGED</text>
+  <text class="l33" xml:space="preserve" x="18" y="675" fill="#484f58"> </text>
+  <text class="l34" xml:space="preserve" x="18" y="694" fill="#58a6ff">=== 5. 报告 ===</text>
+  <text class="l35" xml:space="preserve" x="18" y="713" fill="#c9d1d9">报告构建: true</text>
+  <text class="l36" xml:space="preserve" x="18" y="732" fill="#c9d1d9"># 分析报告：demo</text>
+  <text class="l37" xml:space="preserve" x="18" y="751" fill="#484f58"> </text>
+  <text class="l38" xml:space="preserve" x="18" y="770" fill="#c9d1d9">## 1. 分析对象</text>
+  <text class="l39" xml:space="preserve" x="18" y="789" fill="#484f58"> </text>
+  <text class="l40" xml:space="preserve" x="18" y="808" fill="#c9d1d9">| 项 | 值 |</text>
+  <text class="l41" xml:space="preserve" x="18" y="827" fill="#c9d1d9">|---|---|</text>
+  <text class="l42" xml:space="preserve" x="18" y="846" fill="#c9d1d9">| 名称 | demo |</text>
+  <text class="l43" xml:space="preserve" x="18" y="865" fill="#c9d1d9">| 路径 | demo.apk |</text>
+  <text class="l44" xml:space="preserve" x="18" y="884" fill="#c9d1d9">| SHA-256 | `aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa` |</text>
+  <text class="l45" xml:space="preserve" x="18" y="903" fill="#484f58"> </text>
+  <text class="l46" xml:space="preserve" x="18" y="922" fill="#c9d1d9">## 2. 工具版本</text>
+  <text class="l47" xml:space="preserve" x="18" y="941" fill="#484f58"> </text>
+  <text class="l48" xml:space="preserve" x="18" y="960" fill="#c9d1d9">…（完整渲染见 renderReport）</text>
+  <text class="l49" xml:space="preserve" x="18" y="979" fill="#484f58"> </text>
+  <text class="l50" xml:space="preserve" x="18" y="998" fill="#c9d1d9">完成：以上全部是纯本地契约运算，没有联网、没有执行外部工具、没有写文件。</text>
+  <rect class="cursor" x="18" y="999" width="7" height="12" fill="#58a6ff" opacity="0.9">
+    <animate attributeName="opacity" values="0.9;0.15;0.9" dur="1.1s" repeatCount="indefinite"/>
+  </rect>
+</svg>
