@@ -17,7 +17,6 @@
 ![deps](https://img.shields.io/badge/runtime%20deps-0-64748b?style=flat-square)
 ![tests](https://img.shields.io/badge/tests-99%20passing-22c55e?style=flat-square)
 
-<sub>90 项测试来自本机实测（`node --test`）；徽章为静态值，不读取仓库状态</sub>
 
 </div>
 
