@@ -189,6 +189,15 @@ pnpm add link:<本目录绝对路径>
 
 重启 DSH → 新建会话 → 选 **深锻·合集**。
 
+或者直接用发布包：
+
+```bash
+# 从 Releases 下载 dsh-forge-1.0.0.tgz 后
+pnpm add file:C:/path/to/dsh-forge-1.0.0.tgz
+```
+
+包的 SHA-256 与内容清单见 [发布说明](docs/RELEASE_NOTES.md)。
+
 ## 06 · 能力矩阵
 
 | 层 | 有 | 没有（明确不宣称） |
