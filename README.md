@@ -71,8 +71,8 @@ evidence({ status: 'UNKNOWN', missing: '没有抓包' })   // ✓
 ## 30 秒上手
 
 ```bash
-git clone https://github.com/FGCGDroid/dsh-ecosystem.git
-cd dsh-ecosystem/dsh-forge
+git clone https://github.com/FGCGDroid/dsh-forge.git
+cd dsh-forge/dsh-forge
 
 node examples/run-demo.mjs     # 不装 DSH 也能跑：枚举 → 证据校验 → 状态机 → 策略 → 报告
 npm run check                  # 结构 + 技能目录预检 + 环境 + 90 项测试
@@ -110,8 +110,8 @@ node examples/run-demo.mjs
 ## 结构
 
 ```
-dsh-ecosystem/
-└── dsh-forge/
+dsh-forge/        # 仓库根
+└── dsh-forge/    # 插件包
     ├── src/core/          六类实体 + 状态机
     ├── src/security/      策略 · 审批 · 审计 · 路径 · 配额 · 不可信内容
     ├── src/adapters/      清单与生命周期 + jadx/ghidra/adb/frida/playwright 声明
