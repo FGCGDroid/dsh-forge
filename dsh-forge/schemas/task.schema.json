@@ -1,0 +1,67 @@
+{
+  "$id": "https://github.com/FGCGDroid/rea-workbench/schemas/task.schema.json",
+  "title": "Task",
+  "type": "object",
+  "required": [
+    "schema_version",
+    "id",
+    "project_id",
+    "type",
+    "status"
+  ],
+  "properties": {
+    "schema_version": {
+      "type": "string",
+      "pattern": "^1\\.[0-9]+$",
+      "description": "主版本必须为 1（§5.4）"
+    },
+    "id": {
+      "type": "string",
+      "pattern": "^[A-Za-z][A-Za-z0-9._:-]*$"
+    },
+    "project_id": {
+      "type": "string",
+      "pattern": "^[A-Za-z][A-Za-z0-9._:-]*$"
+    },
+    "type": {
+      "type": "string",
+      "minLength": 1
+    },
+    "status": {
+      "enum": [
+        "CREATED",
+        "VALIDATING",
+        "READY",
+        "RUNNING",
+        "NEEDS_APPROVAL",
+        "PAUSED",
+        "SUCCEEDED",
+        "FAILED",
+        "REJECTED",
+        "CANCELLED"
+      ]
+    },
+    "plan_hash": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "pattern": "^[a-f0-9]{64}$"
+    },
+    "started_at": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "format": "date-time"
+    },
+    "ended_at": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "format": "date-time"
+    }
+  },
+  "additionalProperties": false
+}

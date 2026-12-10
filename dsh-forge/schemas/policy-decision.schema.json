@@ -1,0 +1,43 @@
+{
+  "$id": "https://github.com/FGCGDroid/rea-workbench/schemas/policy-decision.schema.json",
+  "title": "PolicyDecision",
+  "type": "object",
+  "required": [
+    "decision",
+    "reason_code",
+    "policy_id",
+    "scope",
+    "expires_at"
+  ],
+  "properties": {
+    "decision": {
+      "enum": [
+        "ALLOW",
+        "DENY",
+        "REQUIRE_APPROVAL"
+      ]
+    },
+    "reason_code": {
+      "type": "string"
+    },
+    "policy_id": {
+      "type": "string"
+    },
+    "scope": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "expires_at": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "detail": {
+      "type": "string"
+    }
+  },
+  "additionalProperties": false
+}

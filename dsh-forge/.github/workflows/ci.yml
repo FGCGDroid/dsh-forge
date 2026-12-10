@@ -1,0 +1,55 @@
+# PR / CI 流水线（规格 §11.1）
+#
+# 与 §11.1 的步骤对应：
+#   format/lint → type check → unit → schema validation → dependency & license audit
+#   → secret scan → integration → review
+#
+# 本包零运行依赖，所以"依赖审计"这一步对直接依赖是空的；仍然跑一次，
+# 用来发现有人偷偷加了依赖（加了会在输出里显示出来）。
+
+name: ci
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+
+      - name: 版本与平台
+        run: |
+          node --version
+          node -e "console.log(process.platform, process.arch)"
+
+      - name: 预设结构校验（schema validation）
+        run: node scripts/validate-patch.mjs
+
+      - name: 依赖与许可证审计
+        run: |
+          node -e "const p=require('./package.json');const deps=Object.keys(p.dependencies||{});const dev=Object.keys(p.devDependencies||{});console.log('runtime deps:',deps.length,deps.join(','));console.log('dev deps:',dev.length,dev.join(','));if(dev.length){console.error('本包不应有开发依赖');process.exit(1)}"
+
+      - name: Secret scan（自查，替代专用工具）
+        run: node scripts/secret-scan.mjs
+
+      - name: 单元测试
+        run: npm run test:unit
+
+      - name: 安全用例（SEC-001~010，P0 必过）
+        run: npm run test:security
+
+      - name: 集成测试
+        run: npm run test:integration
+
+      - name: 环境检查
+        run: node src/cli/index.mjs doctor

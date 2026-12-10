@@ -1,0 +1,40 @@
+{
+  "$id": "https://github.com/FGCGDroid/rea-workbench/schemas/run.schema.json",
+  "title": "Run",
+  "type": "object",
+  "required": [
+    "schema_version",
+    "id",
+    "task_id",
+    "attempt",
+    "environment",
+    "tool_versions"
+  ],
+  "properties": {
+    "schema_version": {
+      "type": "string",
+      "pattern": "^1\\.[0-9]+$",
+      "description": "主版本必须为 1（§5.4）"
+    },
+    "id": {
+      "type": "string",
+      "pattern": "^[A-Za-z][A-Za-z0-9._:-]*$"
+    },
+    "task_id": {
+      "type": "string",
+      "pattern": "^[A-Za-z][A-Za-z0-9._:-]*$"
+    },
+    "attempt": {
+      "type": "integer",
+      "minimum": 1,
+      "description": "每次执行是新 Run，不覆盖历史"
+    },
+    "environment": {
+      "type": "object"
+    },
+    "tool_versions": {
+      "type": "object"
+    }
+  },
+  "additionalProperties": false
+}

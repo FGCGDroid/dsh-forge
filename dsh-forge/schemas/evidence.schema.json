@@ -1,0 +1,211 @@
+{
+  "$id": "https://github.com/FGCGDroid/rea-workbench/schemas/evidence.schema.json",
+  "title": "Evidence",
+  "description": "状态含义见 §5.3：报告生成器不得自动升级状态",
+  "type": "object",
+  "required": [
+    "schema_version",
+    "id",
+    "source",
+    "claim",
+    "status",
+    "timestamp",
+    "limitations"
+  ],
+  "properties": {
+    "schema_version": {
+      "type": "string",
+      "pattern": "^1\\.[0-9]+$",
+      "description": "主版本必须为 1（§5.4）"
+    },
+    "id": {
+      "type": "string",
+      "pattern": "^[A-Za-z][A-Za-z0-9._:-]*$"
+    },
+    "project_id": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "run_id": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "source": {
+      "type": "object",
+      "required": [
+        "product"
+      ],
+      "properties": {
+        "product": {
+          "type": "string",
+          "minLength": 1
+        },
+        "adapter": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "tool_version": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      }
+    },
+    "evidence_type": {
+      "type": "string"
+    },
+    "claim": {
+      "type": "string",
+      "minLength": 1
+    },
+    "status": {
+      "enum": [
+        "OBSERVED",
+        "DERIVED",
+        "INFERRED",
+        "UNKNOWN"
+      ]
+    },
+    "timestamp": {
+      "type": "string",
+      "format": "date-time"
+    },
+    "location": {
+      "type": "object",
+      "properties": {
+        "artifact_id": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "path": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      }
+    },
+    "raw_reference": {
+      "type": "string"
+    },
+    "limitations": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "related_evidence": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      },
+      "description": "DERIVED 必填"
+    },
+    "derivation": {
+      "type": "string",
+      "description": "DERIVED 必填"
+    },
+    "inference_basis": {
+      "type": "string",
+      "description": "INFERRED 必填"
+    },
+    "alternatives": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      },
+      "description": "INFERRED 必填"
+    },
+    "verification": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      },
+      "description": "INFERRED 必填"
+    },
+    "missing": {
+      "type": "string",
+      "description": "UNKNOWN 必填"
+    }
+  },
+  "allOf": [
+    {
+      "if": {
+        "properties": {
+          "status": {
+            "const": "OBSERVED"
+          }
+        }
+      },
+      "then": {
+        "anyOf": [
+          {
+            "required": [
+              "location"
+            ]
+          },
+          {
+            "required": [
+              "raw_reference"
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "status": {
+            "const": "DERIVED"
+          }
+        }
+      },
+      "then": {
+        "required": [
+          "related_evidence",
+          "derivation"
+        ]
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "status": {
+            "const": "INFERRED"
+          }
+        }
+      },
+      "then": {
+        "required": [
+          "inference_basis",
+          "alternatives",
+          "verification"
+        ]
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "status": {
+            "const": "UNKNOWN"
+          }
+        }
+      },
+      "then": {
+        "required": [
+          "missing"
+        ]
+      }
+    }
+  ],
+  "additionalProperties": true
+}

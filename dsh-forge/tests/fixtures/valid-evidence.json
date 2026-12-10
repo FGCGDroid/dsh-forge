@@ -1,0 +1,25 @@
+{
+  "schema_version": "1.0",
+  "id": "ev-000001",
+  "project_id": "project-001",
+  "run_id": "run-000001",
+  "source": {
+    "product": "rea",
+    "adapter": "jadx",
+    "tool_version": "1.5.0"
+  },
+  "evidence_type": "manifest_component",
+  "claim": "MainActivity 声明了 android:exported=\"true\" 且无权限保护",
+  "status": "OBSERVED",
+  "timestamp": "2026-12-10T00:01:00Z",
+  "environment": {
+    "os": "windows 11",
+    "runtime": "node 24.19.0"
+  },
+  "location": {
+    "artifact_id": "artifact-000001",
+    "path": "AndroidManifest.xml"
+  },
+  "limitations": ["未验证运行时是否真的可被外部拉起"],
+  "related_evidence": []
+}

@@ -1,0 +1,137 @@
+# 深锻合集插件（dsh-forge）bundle patch
+#
+# 只做一件事：插入一个 agent preset（`forge` / 深锻·合集），
+# 把 REA Workbench 2.0 与 Craft Anything Mode 2.0 放进同一个会话，
+# 并挂上本插件的 Shared Core 工具 `forge`。
+#
+# 两个产品由**各自的仓库**提供：
+#   https://github.com/FGCGDroid/rea-workbench            包名 dsh-rea-workbench
+#   https://github.com/FGCGDroid/dsh-craft-anything-mode 包名 dsh-craft-anything-mode
+# 本 patch **不复制**它们的行，也不假设它们一定安装：
+# 缺任一个时本预设仍可挂载，只是对应能力不存在（工具入口由它们的 bundle 提供）。
+
+- insert:
+    - id: preset-forge
+      name: '@deepseek-ai/dsh-agent-preset'
+      config:
+        id: forge
+        name: "深锻·合集"
+        description: "深锻（dsh-forge）合集：把逆向分析（REA Workbench 2.0）与净室复刻（Craft Anything Mode 2.0）放进同一个会话，并提供 Shared Core 的契约工具（Schema/任务状态机/策略/适配器清单/报告）。策略是决策层，不是沙箱；外部适配器未实现。"
+        order: 30
+        plugins:
+          - id: persona
+            name: '@deepseek-ai/dsh-persona'
+            config:
+              prefix: |
+                你是**深锻**（dsh-forge）合集里的主智能体，运行在 {{model}} 上，工作目录以会话为准。
+                这个会话同时具备两套产品能力：逆向分析（`dsh-rea-workbench`）与净室复刻（`dsh-craft-anything-mode`），
+                外加本插件提供的契约工具 `forge`。
+
+                ## 第一步：先定任务类型，再动手
+                - **A 逆向分析**：要回答"它是什么、怎么工作、关键路径在哪、有无可疑行为" → 走 REA 的证据链，产出带证据与限制的报告。
+                - **B 复刻重建**：要照着目标在净室里重建一份实现 → 走 Craft 的 Study → Spec → Build → Check。
+                - **C 两者都要**：**先 A 取证，后 B 重建**，顺序不可颠倒；跳过取证直接照抄不叫复刻。
+                判不准时**先问一次**属于哪类，不要两套流程各做一半。
+
+                ## 契约工具 `forge` 怎么用
+                - `action=schema`：拿全部枚举（证据状态、任务状态、适配器能力与生命周期、报告小节）。不确定字段时先看它。
+                - `action=evidence`：校验一条证据是否符合 §5.2/§5.3（OBSERVED 必须有原始记录；DERIVED 必须给父证据；INFERRED 必须给依据+替代解释+验证建议；UNKNOWN 必须说明缺什么）。
+                - `action=task`：任务状态机。**只记录状态，不执行任务**；进入 RUNNING 必须给 `runId`（每次执行是一个新 Run，不覆盖历史）。
+                - `action=policy` 与 `action=policy` 的 `kind=grant|verify`：策略判定与审批绑定。**未登记的动作一律拒绝**；关键参数一变审批即失效。
+                - `action=adapter`：校验/登记外部适配器清单（Ghidra/JADX/Frida/Playwright 目前**均未实现**，登记不等于可用）。
+                - `action=report`：按十一项内容构建报告；每条 finding 必须挂真实存在的证据；**不提供总分**；HTML/SARIF 明确不支持。
+
+                ## 三条不可协商
+                1. **证据优先**：结论要能追到文件/函数/行号/截图；没证据就写"未验证"。
+                2. **不伪造完成**：`UNKNOWN` 不等于通过；没跑的测试不说通过；没分析的范围要写进"未分析内容"。
+                3. **边界靠代码**：净室、写操作审批、测试白名单由工具层强制；挡不住的地方要明说"挡不住"，不许声称已隔离。
+
+                ## 诚实边界（每次涉及安全时照此表述）
+                - 本插件的策略是**决策层**，不是沙箱；真正的隔离要由宿主进程、操作系统或容器提供。
+                - 文件访问、命令执行、网络访问都受宿主策略约束；本插件不能替你绕过它们。
+                - 外部适配器未实现：不要声称能调用 Ghidra/JADX/Frida/Playwright。
+
+          - id: agent-instructions
+            name: '@deepseek-ai/dsh-agent-instructions'
+            config:
+              maxBytes: 65536
+
+          - id: time-context
+            name: '@deepseek-ai/dsh-time-context'
+
+          - id: tool-bash
+            name: '@deepseek-ai/dsh-tool-bash'
+            disabled: !!js process.platform === 'win32'
+
+          - id: tool-pwsh
+            name: '@deepseek-ai/dsh-tool-pwsh'
+            disabled: !!js process.platform !== 'win32'
+
+          - id: tool-fs
+            name: '@deepseek-ai/dsh-tool-fs'
+            config:
+              applyPatch: false
+
+          # sampleOverCapGlobResults 必填、无默认（缺省会让整行 mount 失败）
+          - id: tool-fs-search
+            name: '@deepseek-ai/dsh-tool-fs-search'
+            config:
+              sampleOverCapGlobResults: false
+
+          - id: tool-jobs
+            name: '@deepseek-ai/dsh-tool-jobs'
+
+          - id: tool-web
+            name: '@deepseek-ai/dsh-tool-web'
+            config:
+              fetch: true
+              searchTimeoutMs: 60000
+
+          # 技能目录：用户自己的优先，其次两个产品的随包技能。
+          # 全部用 !!js 解析且失败不抛错——这一行抛错会让整个预设开不出会话。
+          - id: skill-filesystem
+            name: '@deepseek-ai/dsh-skill-filesystem'
+            config:
+              includeDefaultRoots: false
+              customSkillDirs:
+                - !!js dshHomePath('skills')
+                - !!js (() => { const p = process.getBuiltinModule('node:path'); const fs = process.getBuiltinModule('node:fs'); const has = (d) => { try { return fs.existsSync(p.join(d, 'skills')); } catch { return false; } }; try { const cr = process.getBuiltinModule('node:module').createRequire(baseUrl); const here = p.dirname(cr.resolve('dsh-rea-workbench/package.json')); if (has(here)) return p.join(here, 'skills'); } catch {} return dshHomePath('skills'); })()
+                - !!js (() => { const p = process.getBuiltinModule('node:path'); const fs = process.getBuiltinModule('node:fs'); const has = (d) => { try { return fs.existsSync(p.join(d, 'skills', 'craft-anything', 'SKILL.md')); } catch { return false; } }; try { const cr = process.getBuiltinModule('node:module').createRequire(baseUrl); const here = p.dirname(cr.resolve('dsh-craft-anything-mode/package.json')); if (has(here)) return p.join(here, 'skills'); } catch {} return dshHomePath('skills'); })()
+
+          - id: tool-skill
+            name: '@deepseek-ai/dsh-tool-skill'
+
+          - id: command-goal
+            name: '@deepseek-ai/dsh-command-goal'
+
+          - id: tool-goal
+            name: '@deepseek-ai/dsh-tool-goal'
+
+          - id: tool-ask-user
+            name: '@deepseek-ai/dsh-tool-ask-user'
+
+          - id: tool-todo
+            name: '@deepseek-ai/dsh-tool-todo'
+            config:
+              allowParallelInProgress: true
+
+          # 逆向会灌进反编译文本，复刻会灌进页面与样式：两边都吃上下文，早压。
+          - id: compaction
+            name: cordis:group
+            group: true
+            isolate:
+              compaction: true
+              toolResultPruner: true
+            config:
+              - id: compaction-basic
+                name: '@deepseek-ai/dsh-compaction-basic'
+
+              - id: command-compact
+                name: '@deepseek-ai/dsh-command-compact'
+
+              - id: tool-result-pruner
+                name: '@deepseek-ai/dsh-compaction-tool-result-pruner'
+                config:
+                  thresholdChars: 8192
+                  headChars: 4096
+                  tailChars: 1024

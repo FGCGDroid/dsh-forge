@@ -1,0 +1,8 @@
+﻿# 统一按 LF 存储
+* text=auto eol=lf
+
+*.png binary
+*.jpg binary
+*.gif binary
+*.ico binary
+*.tgz binary
