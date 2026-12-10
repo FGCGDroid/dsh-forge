@@ -24,8 +24,18 @@ const run = (expr, ctx) => {
     'dshHomePath', 'baseUrl', 'process', 'require', 'module',
     `return (${expr})`,
   )
-  return fn(ctx.dshHomePath, ctx.baseUrl, process, undefined, undefined)
+  return fn(ctx.dshHomePath, ctx.baseUrl, ctx.process ?? process, ctx.require, undefined)
 }
+
+/** 模拟 Node < 22.3：没有 process.getBuiltinModule，也没有 require */
+const oldNodeProcess = new Proxy({}, {
+  get(target, key) {
+    if (key === 'getBuiltinModule') return undefined
+    if (key === 'versions') return process.versions
+    if (key === 'platform') return process.platform
+    return undefined
+  },
+})
 
 const scenarios = [
   {
@@ -35,6 +45,12 @@ const scenarios = [
   {
     name: '两个产品都装了（走 createRequire 解析）',
     baseUrl: 'file:///C:/Users/86186/.dsh/profiles/desktop/node_modules/dsh-forge/index.js',
+  },
+  {
+    name: '老 Node（无 getBuiltinModule、无 require）→ 必须回退而不抛错',
+    baseUrl: 'file:///C:/nonexistent/dsh-forge/index.js',
+    process: oldNodeProcess,
+    require: undefined,
   },
 ]
 
@@ -60,7 +76,7 @@ for (const scenario of scenarios) {
 
 console.log('')
 if (failures === 0) {
-  console.log('✓ 三个表达式在两种情形下都不抛错（预设不会因它们挂载失败）')
+  console.log(`✓ 三个表达式在 ${scenarios.length} 种情形下都不抛错（预设不会因它们挂载失败）`)
 } else {
   console.error(`✖ ${failures} 个表达式会抛错——必须先修，否则预设开不出来`)
   process.exitCode = 1

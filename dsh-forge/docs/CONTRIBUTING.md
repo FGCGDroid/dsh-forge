@@ -2,7 +2,7 @@
 
 ## 1. 开发环境
 
-- Node.js **>= 20**（`node --test` 与 `--test-isolation=none`）
+- Node.js **>= 22.8**（测试用 `--test-isolation=none`，该参数 22.8 起提供）
 - 无需安装依赖（本包运行依赖为 0）
 - Windows 11 / Ubuntu LTS 为主要验证平台
 

@@ -11,7 +11,7 @@
 <br />
 
 ![mode](https://img.shields.io/badge/mode-forge-0ea5e9?style=flat-square)
-![version](https://img.shields.io/badge/version-1.0.0-0ea5e9?style=flat-square)
+![version](https://img.shields.io/badge/version-1.0.1-0ea5e9?style=flat-square)
 ![license](https://img.shields.io/badge/license-MIT-22c55e?style=flat-square)
 ![node](https://img.shields.io/badge/node-%E2%89%A522-339933?style=flat-square)
 ![deps](https://img.shields.io/badge/runtime%20deps-0-64748b?style=flat-square)

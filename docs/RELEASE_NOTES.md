@@ -1,5 +1,30 @@
 # 发布说明
 
+## v1.0.1 — 2026-12-10
+
+修一个真实的挂载风险，并统一 Node 版本声明。
+
+### 修复
+
+- **预设里的两条 `!!js` 表达式不再依赖 Node 22.3+**
+  之前它们在 `try` 之外直接调用 `process.getBuiltinModule`（Node 22.3 起才有）。
+  若 DSH 宿主运行时低于该版本，表达式会抛错，而**任何一行 `!!js` 抛错都会让整个预设挂载失败**（模式从列表消失）。
+  现在改为：有 `process.getBuiltinModule` 就用它，否则用 `require`，两者都没有则回退 `dshHomePath('skills')`，
+  全程包在 `try/catch` 内。`scripts/check-skill-dirs.mjs` 增加第三种场景（模拟老 Node）实测通过。
+
+### 变更
+
+- `engines.node` → `>=22`（测试使用 `--test-isolation=none`，该参数 22.8 起提供）
+- `doctor` 阈值同步为 22，提示里写明原因
+- `docs/CONTRIBUTING.md` → `>= 22.8`
+- `.github/workflows/ci.yml` → `node-version: '22'`
+
+### 制品
+
+| 文件 | 大小 | SHA-256 |
+|---|---|---|
+| `dsh-forge-1.0.1.tgz` | 见附件 | 见 `dsh-forge-1.0.1.tgz.sha256` |
+
 ## v1.0.0 — 2026-12-10
 
 第一个可分发版本。合集层（预设 + Shared Core + Security Core）完整；两个产品由各自仓库提供。

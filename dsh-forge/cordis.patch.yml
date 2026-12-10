@@ -95,8 +95,8 @@
               includeDefaultRoots: false
               customSkillDirs:
                 - !!js dshHomePath('skills')
-                - !!js (() => { const p = process.getBuiltinModule('node:path'); const fs = process.getBuiltinModule('node:fs'); const has = (d) => { try { return fs.existsSync(p.join(d, 'skills')); } catch { return false; } }; try { const cr = process.getBuiltinModule('node:module').createRequire(baseUrl); const here = p.dirname(cr.resolve('dsh-rea-workbench/package.json')); if (has(here)) return p.join(here, 'skills'); } catch {} return dshHomePath('skills'); })()
-                - !!js (() => { const p = process.getBuiltinModule('node:path'); const fs = process.getBuiltinModule('node:fs'); const has = (d) => { try { return fs.existsSync(p.join(d, 'skills', 'craft-anything', 'SKILL.md')); } catch { return false; } }; try { const cr = process.getBuiltinModule('node:module').createRequire(baseUrl); const here = p.dirname(cr.resolve('dsh-craft-anything-mode/package.json')); if (has(here)) return p.join(here, 'skills'); } catch {} return dshHomePath('skills'); })()
+                - !!js (() => { try { let getMod = null; if (typeof process.getBuiltinModule === 'function') getMod = (n) => process.getBuiltinModule(n); else if (typeof require === 'function') getMod = require; if (getMod === null) return dshHomePath('skills'); const p = getMod('node:path'); const r = getMod('node:module').createRequire(baseUrl); return p.join(p.dirname(r.resolve('dsh-rea-workbench/package.json')), 'skills'); } catch { return dshHomePath('skills'); } })()
+                - !!js (() => { try { let getMod = null; if (typeof process.getBuiltinModule === 'function') getMod = (n) => process.getBuiltinModule(n); else if (typeof require === 'function') getMod = require; if (getMod === null) return dshHomePath('skills'); const p = getMod('node:path'); const r = getMod('node:module').createRequire(baseUrl); return p.join(p.dirname(r.resolve('dsh-craft-anything-mode/package.json')), 'skills'); } catch { return dshHomePath('skills'); } })()
 
           - id: tool-skill
             name: '@deepseek-ai/dsh-tool-skill'
