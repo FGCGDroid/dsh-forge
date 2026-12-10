@@ -2,3 +2,4 @@
 vendor/
 *.tgz
 .DS_Store
+*.sha256
