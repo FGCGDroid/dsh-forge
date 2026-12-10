@@ -11,11 +11,11 @@
 <br />
 
 ![mode](https://img.shields.io/badge/mode-forge-0ea5e9?style=flat-square)
-![version](https://img.shields.io/badge/version-1.0.2-0ea5e9?style=flat-square)
+![version](https://img.shields.io/badge/version-1.0.3-0ea5e9?style=flat-square)
 ![license](https://img.shields.io/badge/license-MIT-22c55e?style=flat-square)
 ![node](https://img.shields.io/badge/node-%E2%89%A522-339933?style=flat-square)
 ![deps](https://img.shields.io/badge/runtime%20deps-0-64748b?style=flat-square)
-![tests](https://img.shields.io/badge/tests-95%20passing-22c55e?style=flat-square)
+![tests](https://img.shields.io/badge/tests-99%20passing-22c55e?style=flat-square)
 
 <sub>90 项测试来自本机实测（`node --test`）；徽章为静态值，不读取仓库状态</sub>
 

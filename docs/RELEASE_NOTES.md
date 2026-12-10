@@ -1,5 +1,40 @@
 # 发布说明
 
+## v1.0.3 — 2026-12-10
+
+**修掉 CLI 经 junction 调用时静默不执行的问题。**
+
+### 根因
+
+```js
+// 1.0.2
+if (resolve(process.argv[1]) === resolve(fileURLToPath(import.meta.url))) main()
+```
+
+DSH 用 **junction** 把包链进 profile。此时 `process.argv[1]` 是
+`…\profiles\desktop\node_modules\dsh-forge\src\cli\index.mjs`（链接路径），
+而 `import.meta.url` 已解析成真实路径 `…\dsh-forge\dsh-forge\src\cli\index.mjs`。
+两者 `resolve` 后仍不相等 → `main()` 从未被调用 → **CLI 什么都不输出、退出码 0**，
+看起来像"命令没反应"，实际是入口判断失效。
+
+### 修复
+
+两侧都过 `realpathSync` 再比较，并抽成可测函数 `isDirectInvocation()`。
+
+### 防回归
+
+`tests/unit/cli-entry.test.mjs`（4 项）：
+- 真实路径 → true
+- 被 import → false
+- argv[1] 为空 → false 且不抛错
+- **建一个 junction 指向包根，经链接路径调用 → 必须仍判定为直接执行**
+
+创建不了 junction 时该用例 `skip` 并说明原因，不冒充通过。
+
+### 制品
+
+见附件 `dsh-forge-1.0.3.tgz` 与 `.sha256`。
+
 ## v1.0.2 — 2026-12-10
 
 **修掉一个致命缺陷：预设能显示，但 `forge` 工具从未注册。**

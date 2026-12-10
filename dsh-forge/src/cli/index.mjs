@@ -12,6 +12,7 @@
  *   本插件不复制、不冒充（规格 §8.1 末段：不得把未实现写成已支持）。
  */
 
+import { realpathSync } from 'node:fs'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
@@ -154,7 +155,27 @@ export function main(argv = process.argv.slice(2)) {
   return 2
 }
 
-// 直接执行时才退出进程（被测试 import 时不退出）
-if (process.argv[1] !== undefined && resolve(process.argv[1]) === resolve(fileURLToPath(import.meta.url))) {
+/** 路径规范化成真实路径；失败则回退 resolve */
+const realOrSelf = (path) => {
+  try {
+    return realpathSync(path)
+  } catch {
+    return resolve(path)
+  }
+}
+
+/**
+ * 是否被**直接执行**（而不是被 import）。
+ *
+ * 必须比 realpath：DSH 用 junction/symlink 把包链进 profile，
+ * 此时 `process.argv[1]` 是链接路径、`import.meta.url` 已是真实路径，
+ * 直接 resolve 比较会不相等 → CLI 静默什么都不做（1.0.2 的真实缺陷）。
+ */
+export function isDirectInvocation(argv1 = process.argv[1], moduleUrl = import.meta.url) {
+  if (typeof argv1 !== 'string' || argv1 === '') return false
+  return realOrSelf(argv1) === realOrSelf(fileURLToPath(moduleUrl))
+}
+
+if (isDirectInvocation()) {
   process.exitCode = main()
 }

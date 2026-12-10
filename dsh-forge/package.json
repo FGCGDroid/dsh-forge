@@ -1,6 +1,6 @@
 {
   "name": "dsh-forge",
-  "version": "1.0.2",
+  "version": "1.0.3",
   "private": true,
   "type": "module",
   "description": "深锻（dsh-forge）合集插件：按 DSH Software Intelligence Ecosystem V2.0 规格，把 REA Workbench 2.0 与 Craft Anything Mode 2.0 组合进同一个会话，并提供 Shared Core（Project/Task/Run/Evidence/Artifact/Report）、Security Core（默认拒绝策略、审批绑定、审计）与 Adapter 声明层。",
@@ -47,8 +47,8 @@
     "fetch-vendors": "node scripts/fetch-vendors.mjs",
     "validate:patch": "node scripts/validate-patch.mjs",
     "doctor": "node src/cli/index.mjs doctor",
-    "test": "node --test --test-isolation=none tests/unit/schema.test.mjs tests/unit/task.test.mjs tests/unit/policy.test.mjs tests/unit/adapters.test.mjs tests/unit/report.test.mjs tests/unit/logging.test.mjs tests/unit/errors.test.mjs tests/security/sec.test.mjs tests/integration/tool.test.mjs tests/integration/cli.test.mjs tests/integration/fixtures.test.mjs tests/integration/apply.test.mjs",
-    "test:unit": "node --test --test-isolation=none tests/unit/schema.test.mjs tests/unit/task.test.mjs tests/unit/policy.test.mjs tests/unit/adapters.test.mjs tests/unit/report.test.mjs tests/unit/logging.test.mjs tests/unit/errors.test.mjs",
+    "test": "node --test --test-isolation=none tests/unit/schema.test.mjs tests/unit/task.test.mjs tests/unit/policy.test.mjs tests/unit/adapters.test.mjs tests/unit/report.test.mjs tests/unit/logging.test.mjs tests/unit/errors.test.mjs tests/security/sec.test.mjs tests/integration/tool.test.mjs tests/integration/cli.test.mjs tests/integration/fixtures.test.mjs tests/integration/apply.test.mjs tests/unit/cli-entry.test.mjs",
+    "test:unit": "node --test --test-isolation=none tests/unit/schema.test.mjs tests/unit/task.test.mjs tests/unit/policy.test.mjs tests/unit/adapters.test.mjs tests/unit/report.test.mjs tests/unit/logging.test.mjs tests/unit/errors.test.mjs tests/unit/cli-entry.test.mjs",
     "test:security": "node --test --test-isolation=none tests/security/sec.test.mjs",
     "test:integration": "node --test --test-isolation=none tests/integration/tool.test.mjs tests/integration/cli.test.mjs tests/integration/fixtures.test.mjs tests/integration/apply.test.mjs",
     "check": "npm run validate:patch && npm run check:skills && npm run doctor && npm test",
