@@ -1,5 +1,46 @@
 # 发布说明
 
+## v1.0.2 — 2026-12-10
+
+**修掉一个致命缺陷：预设能显示，但 `forge` 工具从未注册。**
+
+### 根因
+
+`cordis.patch.yml` 只插了**预设行**，没有插**挂载本包 Host 插件**的行：
+
+```yaml
+# 错误（1.0.0 / 1.0.1）
+- insert:
+    - id: preset-forge
+      name: '@deepseek-ai/dsh-agent-preset'   # 只插了预设
+```
+
+预设行由 `dsh-agent-preset` 消费，所以模式列表里能看到「深锻·合集」；
+但本包的 `index.js` 从未被加载，`ctx.tools.register('forge')` 也从未执行。
+对照 `dsh-craft-anything-mode` 的 patch，它在同一 `insert` 里还有第二行
+`- id: craft-gate / name: 'dsh-craft-anything-mode'`——那才是挂载自己的行。
+
+### 修复
+
+```yaml
+- insert:
+    - id: preset-forge
+      name: '@deepseek-ai/dsh-agent-preset'
+    - id: dsh-forge-host
+      name: 'dsh-forge'        # 挂载自己，注册 forge 工具与 dshForge 服务
+```
+
+### 防回归
+
+- `scripts/validate-patch.mjs` 现在要求 `insert` **恰好两行**，并检查 `dsh-forge-host` 存在且 `name` 正确
+- 新增 `tests/integration/apply.test.mjs`：用 ctx 桩调用 `apply()`，断言
+  「注册了 `forge` 工具」「提供了 `dshForge` 服务」「注册包在 `ctx.effect` 里」「注册的工具真能执行」
+- 测试数 95（原 90 + 5）
+
+### 制品
+
+见附件 `dsh-forge-1.0.2.tgz` 与 `.sha256`。
+
 ## v1.0.1 — 2026-12-10
 
 修一个真实的挂载风险，并统一 Node 版本声明。

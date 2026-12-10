@@ -135,3 +135,9 @@
                   thresholdChars: 8192
                   headChars: 4096
                   tailChars: 1024
+
+    # 挂载本包自己的 Host 插件：注册 `forge` 工具与 `dshForge` 服务。
+    # 少了这一行，预设仍然显示（预设行是另一行），但工具永远注册不上——
+    # 这正是 1.0.0/1.0.1 的问题：patch 只插了预设，没插自己。
+    - id: dsh-forge-host
+      name: 'dsh-forge'

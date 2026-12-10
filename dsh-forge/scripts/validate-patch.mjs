@@ -65,9 +65,15 @@ if (!Array.isArray(doc)) {
   if (inserts.length !== 1) errors.push(`应当只有 1 个 insert 行，实际 ${inserts.length}`)
   else {
     const rows = Array.isArray(inserts[0].insert) ? inserts[0].insert : [inserts[0].insert]
-    if (rows.length !== 1) errors.push(`insert 应当只插入 1 行（预设），实际 ${rows.length}`)
+    // 必须两行：预设行 + 挂载本包 Host 插件的行。
+    // 只插预设 = 预设能显示但工具注册不上（1.0.0/1.0.1 的真实缺陷）。
+    if (rows.length !== 2) errors.push(`insert 应当有 2 行（预设 + 本包 Host 插件），实际 ${rows.length}`)
 
-    const preset = rows[0]
+    const hostRow = rows.find((row) => row?.id === 'dsh-forge-host')
+    if (hostRow === undefined) errors.push('缺少 dsh-forge-host 行：本包 Host 插件不会被挂载，forge 工具注册不上')
+    else if (hostRow.name !== 'dsh-forge') errors.push(`dsh-forge-host 行的 name 应为 dsh-forge，实际 ${JSON.stringify(hostRow.name)}`)
+
+    const preset = rows.find((row) => row?.id === 'preset-forge')
     if (preset?.id !== 'preset-forge') errors.push(`预设行 id 应为 preset-forge，实际 ${JSON.stringify(preset?.id)}`)
     if (preset?.name !== '@deepseek-ai/dsh-agent-preset') errors.push(`预设行 name 不对：${JSON.stringify(preset?.name)}`)
 
