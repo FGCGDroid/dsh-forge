@@ -23,9 +23,11 @@ try {
 }
 ```
 
-任务 ID 在数据库内全局唯一。依赖批次会验证环路和项目范围。领取任务时生成租约，只有有效租约才能完成任务。进程中断后 `recoverExpired(project)` 把租约过期任务置为 `BLOCKED` 且标记 `uncertain / recoveryBlocked`；不会自动重试可能有副作用的工作，宿主须确认底层确实停止后显式 `requeue`。上游失败/阻塞沿 DAG 传播并记录 `blockedBy`，上游恢复后解除阻塞。重试可写入 `RETRY_WAIT` 与 `nextRetryAt`，到点后领取时才转为 READY。检查点保存任务、artifact、evidence 标识、数据库版本、事件 revision 与时间；`verifyCheckpoint` 做 compare-and-swap，尚不支持自动回滚数据库。
+任务 ID 在数据库内全局唯一。依赖批次会验证环路和项目范围。计划/任务创建时持久化 `maxAttempts`，领取任务时生成租约并保存 `maxAttempts / leaseExpiresAt / currentRunId`（不会用较小运行配置覆盖既有预算），只有有效租约和匹配的 executionId 才能完成任务；迟到旧 Worker 的结果被拒绝。进程中断后 `recoverExpired(project)` 把租约过期任务置为 `BLOCKED` 且标记 `uncertain / recoveryBlocked`；不会自动重试可能有副作用的工作。不确定任务（`uncertain / recoveryBlocked / leaseExpired / cancelRequested`）必须由宿主显式 `requeue(project, id, maxAttempts, { confirmStopped: true })` 确认底层已停止，否则拒绝。上游失败/阻塞沿 DAG 传播并记录 `blockedBy`，上游恢复后解除阻塞。失败保存 `lastErrorClass`，成功清理错误字段；重试可写入 `RETRY_WAIT` 与 `nextRetryAt`，到点后领取时才转为 READY；声明 `idempotency:false` 的 Adapter 即使配置了重试也不会自动重复执行。检查点保存任务、依赖、artifact、evidence revision/artifactHash、workflow revision、数据库版本、事件 revision 与时间；`verifyCheckpoint` 做 compare-and-swap，`restoreCheckpoint` 只在 checkpoint 仍为当前版本时修复未版本化的状态漂移（运行中任务保留 live lease，陈旧 checkpoint 永不覆盖新结果），不提供历史回滚或完整事件重放。ForgeService 在计划创建、运行落盘和每次非活动 status 恢复路径自动校验/修复最新 checkpoint。
 
-`dsh-forge/runtime` 导出 `AdapterRegistry`、`runReadyTasks`、`approvalTaskDigest` 和 `createPolicyAuthorizer`。调用方注册可信的 `execute` 和 `verify` 函数，提供 `selectAdapter` 和 `authorize`。授权缺失或不通过时不会执行。`createPolicyAuthorizer` 可从调用方提供的可信审批存储查找审批，审批范围绑定项目、任务内容摘要、适配器和尝试次数。每次执行得到稳定 executionId / leaseId / fencingToken / idempotencyKey；只有当前租约能提交结果。可选 `independentVerify` 在 adapter.verify 之后由宿主执行独立验证，并随任务结果原子记录。
+事件在原有 payload 基础上附带 `eventId / workflowId / taskId / fromState / toState / timestamp / actor / reason / correlationId`（多任务事件另有 `taskIds`）；任务事件从任务 state 中的 workflowId 关联工作流。状态更新与事件仍在同一事务写入，事件没有修改或删除 API。
+
+`dsh-forge/runtime` 导出 `AdapterRegistry`、`runReadyTasks`、`approvalTaskDigest` 和 `createPolicyAuthorizer`。调用方注册可信的 `execute` 和 `verify` 函数，提供 `selectAdapter` 和 `authorize`。授权缺失或不通过时不会执行。`createPolicyAuthorizer` 可从调用方提供的可信审批存储查找审批，审批范围绑定项目、任务内容摘要（含 acceptance、planRevision、specRef、evidenceBindingDigest）、适配器和尝试次数，并消费一次性 nonce。每次执行得到稳定 executionId / leaseId / fencingToken / idempotencyKey；只有当前租约与 executionId 能提交结果。准备、健康检查、授权和执行都受同一超时/取消信号约束；`healthCheck` 只有明确 `available:true` 才继续，否则 fail-closed。可选 `independentVerify` 在 adapter.verify 之后由宿主执行独立验证；可选 `collectArtifacts(executionId, context)` 的额外产物在完成任务事务内登记；这些记录都随任务结果保留。`AdapterRegistry.shutdownAll` 支持超时、能力声明校验与逐 Adapter 审计回调，审计失败记录在报告的 `auditError`。
 
 `dsh-forge/planner` 生成 REA、Craft 或 Hybrid 阶段计划（Hybrid 含独立的 `review` 阶段，`deliver` 依赖真实存在的 `check` 与 `review`）。`dsh-forge/plan-validator`（也可从 `dsh-forge/planner` 导入）导出 `validatePlan(plan)`，返回 `{ valid, errors, topologicalOrder? }`；错误码覆盖 `DUPLICATE_TASK_ID`、`MISSING_DEPENDENCY`、`SELF_DEPENDENCY`、`CYCLE_DETECTED`、`INVALID_STAGE`、`UNREACHABLE_TASK`（结构错误另有 `INVALID_PLAN` / `INVALID_TASK`）。`planGoal` 与 `submitPlan` 都会在返回/持久化前执行校验；无效计划抛出 `PlanValidationError`（`.errors` 为结构化错误数组），且不会写入任务或计划产物。`dsh-forge/dsh-workflow` 的 `runDshPlan` 使用宿主的 `agents.create`、`followup`、`whenIdle` 和 `dispose`。调用方必须提供角色权限配置、输入筛选、结果采集、验证和授权函数。输入筛选函数接收直接依赖的产物，由可信宿主决定哪些内容可以交给下一阶段。宿主 API 参考 [DSH Agent 文档](https://github.com/deepseek-ai/deepseek-harness/blob/master/packages/core/agent/README.md)。
 
@@ -41,13 +43,13 @@ try {
 | `forge_approve` | 签发 `adapter.execute` 审批 | 绑定 `project + taskId + taskHash + adapterName + attempt` 与 TTL（默认 5 分钟，最大 24 小时）；不返回令牌；DSH 以 `ask` 要求用户确认；一次消费后删除 |
 | `forge_cancel` | 请求取消活动执行 | 触发 AbortSignal 并调用 adapter.cancel；仅在 adapter 明确确认后进 CANCELLED，未确认则 PAUSED + uncertain；最终状态查询 `forge_status` |
 | `forge_report` | 生成编排报告 | 任务状态/计数、证据与可信等级、规格绑定漂移、已验证/未验证项与残余风险；不替代独立验证、证据台账校验或产物审计 |
-| `forge_evidence` | 证据账本操作 | append（可 supersedes）/list/search/revisions/verify；缺失证据会触发 EVIDENCE_INSUFFICIENT，绑定证据变化或过期会触发 SPEC_STALE |
+| `forge_evidence` | 证据账本操作 | append（可 supersedes）/list/search/revisions/verify/import-craft；import-craft 受 `importRoots` 路径白名单约束，同 id 内容变化写新 revision；缺失证据会触发 EVIDENCE_INSUFFICIENT，绑定证据变化或过期会触发 SPEC_STALE |
 
 - 插件加载只初始化服务和注册工具，不打开数据库、不自动执行用户任务；数据库在第一次工作流调用时惰性打开。
 - 默认数据库：`$DSH_HOME/forge/forge.db`（可用 `DSH_FORGE_DB` 或 `apply(ctx, { dbPath })` 覆盖；`:memory:` 用于测试）。
 - 工作流元数据以 `workflow.created` 事件追加到现有 `events` 表，计划 JSON 以 artifact 持久化；不需要 schema 迁移。重载后凭 `workflowId` 可重新读取计划与任务状态。
 - 默认授权使用 `createPolicyAuthorizer`，每个 `adapter.execute` 必须有匹配 scope 的审批；也可在实例化 `ForgeService` 时注入受信任宿主的 `authorize` 函数（测试/宿主自担风险）。
-- 当 DSH 提供 `ctx.subagents` 时，`apply()` 自动注册 `dsh-native`（`dsh-forge/dsh-native`）。它调用 `ctx.subagents.startActivation({ provider, parent, delivery: 'caller', agentPreset?, ... })`，每个任务在调用 `forge_run` 的当前 DSH Agent 下作为托管子智能体运行；`architect / reviewer / evidence-analyst` 默认映射到 `forge-readonly`（只读文件、搜索、任务清单，不含 shell/写入/网络），缺失只读预设时 fail-closed。其他角色沿用当前 DSH 预设和父模型路由。依赖结果包在 UNTRUSTED_DATA 边界中，只能作为数据处理。插件自身不启动 Ghidra/JADX/Frida/Playwright 等外部应用，也不把子智能体未完成的结果当作成功。
+- 当 DSH 提供 `ctx.subagents` 时，`apply()` 自动注册 `dsh-native`（`dsh-forge/dsh-native`）。它调用 `ctx.subagents.startActivation({ provider, parent, delivery: 'caller', agentPreset?, ... })`，每个任务在调用 `forge_run` 的当前 DSH Agent 下作为托管子智能体运行；`research / architect / reviewer / evidence-analyst` 默认映射到 `forge-readonly`（只读文件、搜索、任务清单，不含 shell/写入/网络），缺失只读预设时 fail-closed。其他角色沿用当前 DSH 预设和父模型路由。依赖结果包在 UNTRUSTED_DATA 边界中，只能作为数据处理。插件自身不启动 Ghidra/JADX/Frida/Playwright 等外部应用，也不把子智能体未完成的结果当作成功。
 - 默认选择顺序：已按 `role` 注册的外部 Adapter 优先；否则使用 `dsh-native`；都没有时仍报告未注册 Adapter。外部 Adapter 由可信宿主通过 `service.registerAdapter(name, adapter)` 注册（或 `apply` 配置 `adapters` 注入）；可用 `apply(ctx, { native: false })` 禁用内置原生执行器，或用 `nativeProvider` / `native.providerName` 指定 DSH provider（默认 `spawn`）。
 - `forge_run` 需要由真实 DSH Agent 调用：原生执行器要求当前调用上下文提供父 Agent（`exec.agent`），缺失时返回 `DSH_AGENT_REQUIRED`，不启动任务。宿主没有 `subagents` 服务时插件保留外部 Adapter 路径，不伪造原生执行。
 - 原生执行器通过当前工作流控制器转发取消：中止时调用托管激活的 `dispose()` 并返回确认，由 Runtime 决定 CANCELLED / PAUSED；失败会记录真实错误。子智能体完成结果仅做“非空文本 + `stopReason=completed`”的结构校验，不替代独立验证或证据审计。
@@ -59,6 +61,8 @@ try {
 - 策略回调和审批存储必须由可信宿主控制。审批摘要本身不提供身份认证；`ForgeService` 在 adapter.execute 成功匹配后消费一次 nonce，旧 `forge` 模型工具已禁止签发审批（`POLICY_HOST_ONLY`）。库级 `grantApproval` 只应由受信宿主调用。
 - 调度器将结果产物登记和任务完成放在同一事务。单独调用 `putArtifact` 仍可登记尚未关联任务的产物。
 - 数据库保留 `src/core/task.js` 的状态迁移历史。暂停和取消会撤销租约，宿主仍需停止实际执行体。
+- 任务输出完成事件记录 `inputs`（evidenceBindingDigest / specRef / planRevision）、独立验证与额外产物引用；报告列出失败/阻塞项、证据来源、已验证/未验证项和残余风险。`dsh-forge/craft-bridge` 可将 Craft 文件证据导入 SQLite，保留来源、限制与派生关系的父级顺序。
+- 报告在证据账本/规格绑定读取失败时不再静默降级：`reportError` 与 limitations 会明确标注“仅任务状态、证据不完整”，Markdown 同时输出证据来源与 limitations。
 - 文件访问经过应用层检查。可选的本地容器适配器提供独立构建进程，`/work` 只读、专用 `/out` 导出，宿主侧校验路径/大小/类型/哈希并清理容器与临时输出；Ubuntu CI 曾运行真实容器验收，本轮发布前需重新确认。目标环境、REA 外部分析服务及真实模型端到端仍需验证。详见 `CONTAINER_BUILD.md`。
 
 运行 `npm test` 验证持久化、依赖、租约恢复、审批绑定与策略拒绝。运行 `npm run check` 执行完整的本地静态检查和测试。

@@ -15,8 +15,9 @@
 ## 接入
 
 调用方提供镜像摘要、固定命令和授权函数。命令的第一个参数必须为容器内的绝对路径。执行请求只能选择预定义操作。
+授权会在工作区扫描前和输出目录准备后各验证一次；第二次授权收到 `operation / image / argv / argvHash / outputDirectory`，拒绝时不会创建容器并清理已建输出目录。
 
-运行结果包含退出码、标准输出、标准错误与宿主生成的 `artifacts` 清单（相对路径、大小、SHA-256、媒体类型）。只有退出码为 0 才导出产物；导出后由宿主重新枚举并校验路径、大小、类型（`allowedArtifactTypes`，默认 `.json/.txt/.log/.xml/.md/.csv`）、文件数、总量与哈希，不信任容器自报的清单。`verify(output)` 要求退出码为 0 且清单结构有效。超时或取消时接口清理本次容器与输出目录；清理失败会报错并给出容器名称，清理/产物校验事件通过 `audit` 回调输出。
+运行结果包含退出码、标准输出、标准错误与宿主生成的 `artifacts` 清单（相对路径、大小、SHA-256、媒体类型）。只有退出码为 0 才导出产物；导出后由宿主重新枚举并校验路径、大小、类型（`allowedArtifactTypes`，默认 `.json/.txt/.log/.xml/.md/.csv`）、文件数、总量与哈希，不信任容器自报的清单。默认内容策略拒绝包含 NUL 字节的产物伪装，可用 `validateArtifactContent` 宿主钩子追加策略。`verify(output)` 要求退出码为 0 且清单结构有效。Runtime 调用 `execute` 时传入 executionId；校验后的产物内容在清理输出目录前保存在内存交接区，`collectArtifacts(executionId)` 一次性返回并交给 Runtime 的 DurableStore 登记。超时或取消时接口清理本次容器与输出目录；清理失败会报错并给出容器名称，清理/产物校验事件通过 `audit` 回调输出。
 
 ## 验收
 

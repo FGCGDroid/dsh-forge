@@ -46,6 +46,9 @@ export function submitPlan(store, project, plan) {
   const validation = validatePlan(plan)
   if (!validation.valid) throw new PlanValidationError(validation.errors, plan)
   const hash = store.putArtifact(project, JSON.stringify(plan), 'application/json')
-  store.addTasks(project, plan.tasks)
+  store.addTasks(project, plan.tasks, {
+    workflowId: plan.id,
+    ...(Number.isSafeInteger(plan.maxAttempts) ? { maxAttempts: plan.maxAttempts } : {}),
+  })
   return { planHash: hash, taskCount: plan.tasks.length }
 }

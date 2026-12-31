@@ -2,7 +2,7 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { createHash } from 'node:crypto'
 import { existsSync } from 'node:fs'
-import { mkdtemp, mkdir, writeFile, rm, link } from 'node:fs/promises'
+import { mkdtemp, mkdir, readdir, writeFile, rm, link } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { createContainerBuildAdapter } from '../../src/adapters/container-build.js'
@@ -38,7 +38,7 @@ test('container checks use a pinned local image, restricted mount and cleanup', 
       return { stdout: 'ok', stderr: '' }
     },
   })
-  const result = await adapter.execute('test')
+  const result = await adapter.execute('test', { execution: { executionId: 'exec-1' } })
   assert.equal(result.exitCode, 0)
   assert.equal(result.stdout, 'ok')
   assert.equal(result.stderr, '')
@@ -47,8 +47,14 @@ test('container checks use a pinned local image, restricted mount and cleanup', 
   assert.equal(result.artifacts[0].size, 11)
   assert.equal(result.artifacts[0].sha256,
     createHash('sha256').update('{"ok":true}').digest('hex'))
+  assert.equal(result.artifacts[0].content, undefined)
   assert.equal(adapter.verify(result), true)
   assert.equal(adapter.verify({ ...result, exitCode: 1 }), false)
+  const collected = await adapter.collectArtifacts('exec-1')
+  assert.equal(collected.length, 1)
+  assert.equal(collected[0].name, 'result.json')
+  assert.equal(collected[0].content.toString('utf8'), '{"ok":true}')
+  assert.deepEqual(await adapter.collectArtifacts('exec-1'), [], 'artifact handoff is consumed once')
   const create = calls.find(c => c.args.includes('create'))
   for (const flag of ['--network=none', '--read-only', '--cap-drop=ALL', '--pull=never', '--user=65532:65532']) {
     assert.ok(create.args.includes(flag))
@@ -94,6 +100,7 @@ test('container artifact export rejects disallowed types and oversize files, the
   for (const testCase of [
     { name: 'bad type', file: 'payload.exe', content: 'MZ', pattern: /not allowed/ },
     { name: 'oversize', file: 'huge.json', content: 'x'.repeat(100), pattern: /size limit/ },
+    { name: 'binary disguised as text', file: 'binary.json', content: Buffer.from([0, 1, 2]), pattern: /content policy/ },
   ]) {
     let outputDir = null
     const audit = []
@@ -120,6 +127,26 @@ test('container artifact export rejects disallowed types and oversize files, the
     assert.ok(audit.some((event) => event.event === 'output_cleanup' && event.ok === true))
     assert.equal(audit.some((event) => event.event === 'artifacts_verified'), false)
   }
+}))
+
+test('authorization is rechecked after workspace/output preparation and denial leaves no container or files', () => fixture(async paths => {
+  const artifactRoot = join(paths.buildRoot, 'outbase')
+  await mkdir(artifactRoot)
+  let authorizationCalls = 0
+  let invokeCalls = 0
+  const audit = []
+  const adapter = createContainerBuildAdapter({
+    ...paths, image, artifactRoot, operations: { test: ['/usr/bin/node', '--test'] },
+    authorize() { authorizationCalls += 1; return authorizationCalls === 1 },
+    audit: async (event) => { audit.push(event) },
+    async invoke() { invokeCalls += 1; return { stdout: '', stderr: '' } },
+  })
+  await assert.rejects(adapter.execute('test'), /denied/)
+  assert.equal(authorizationCalls, 2)
+  assert.equal(invokeCalls, 0)
+  assert.deepEqual(await readdir(artifactRoot), [])
+  assert.ok(audit.some((event) => event.event === 'authorization_denied' && event.stage === 'post-workspace'))
+  assert.ok(audit.some((event) => event.event === 'output_cleanup' && event.ok === true))
 }))
 
 test('created container that cannot be removed reports failure, audits it, and still removes exported files', () => fixture(async paths => {

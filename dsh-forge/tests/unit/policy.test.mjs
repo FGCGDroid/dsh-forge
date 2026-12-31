@@ -82,3 +82,19 @@ test('继承自 Object.prototype 的名称不能作为登记动作', () => {
     assert.equal(result.reason_code, 'ACTION_NOT_REGISTERED')
   }
 })
+
+test('一次性 nonce：执行路径消费后重放必须拒绝', () => {
+  const granted = grantApproval({ action: 'project.init', scope: 'p1', actor: 'me', now: 1000 })
+  assert.equal(granted.ok, true)
+  const first = decide({
+    action: 'project.init', capability: 'WRITE', scope: 'p1', approval: granted.approval,
+    now: 2000, consumeApproval: true,
+  })
+  assert.equal(first.decision, 'ALLOW')
+  const replay = decide({
+    action: 'project.init', capability: 'WRITE', scope: 'p1', approval: granted.approval,
+    now: 2000, consumeApproval: true,
+  })
+  assert.equal(replay.decision, 'REQUIRE_APPROVAL')
+  assert.equal(replay.reason_code, 'APPROVAL_REPLAYED')
+})

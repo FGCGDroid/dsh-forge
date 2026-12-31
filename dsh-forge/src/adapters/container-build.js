@@ -47,6 +47,10 @@ export async function verifyArtifacts(root, limits = {}) {
   const maxTotalBytes = limits.maxArtifactTotalBytes ?? 32 * 1024 * 1024
   const maxFiles = limits.maxArtifactFiles ?? 200
   const allowed = limits.allowedArtifactTypes ?? DEFAULT_ARTIFACT_TYPES
+  const contentPolicy = limits.validateArtifactContent
+  if (contentPolicy !== undefined && typeof contentPolicy !== 'function') {
+    throw new Error('validateArtifactContent must be a function')
+  }
   const rootReal = await realpath(root)
   const rootInfo = await lstat(rootReal)
   if (!rootInfo.isDirectory() || rootInfo.isSymbolicLink()) throw new Error('Invalid artifact output directory')
@@ -73,11 +77,23 @@ export async function verifyArtifacts(root, limits = {}) {
     if (!allowed.includes(extension)) throw new Error(`Artifact type is not allowed: ${extension || '(none)'}`)
     const bytes = await readFile(path)
     if (bytes.length !== info.size) throw new Error('Artifact changed during export')
+    const relativePath = relative(rootReal, path).split(sep).join('/')
+    const mediaType = MEDIA_TYPES[extension] ?? 'application/octet-stream'
+    const digest = sha256(bytes)
+    if (contentPolicy !== undefined) {
+      const verdict = await contentPolicy({
+        path: relativePath, size: bytes.length, sha256: digest, mediaType, content: bytes,
+      })
+      if (verdict !== true && !(verdict && verdict.ok === true)) {
+        throw new Error('Artifact content policy rejected: ' + relativePath)
+      }
+    }
     manifest.push({
-      path: relative(rootReal, path).split(sep).join('/'),
+      path: relativePath,
       size: bytes.length,
-      sha256: sha256(bytes),
-      mediaType: MEDIA_TYPES[extension] ?? 'application/octet-stream',
+      sha256: digest,
+      mediaType,
+      ...(limits.includeContent === true ? { content: bytes } : {}),
     })
   }
   manifest.sort((a, b) => a.path.localeCompare(b.path))
@@ -90,7 +106,7 @@ export function createContainerBuildAdapter({ image, buildRoot, studyRoot, opera
   invoke = (file, args, options) => exec(file, args, options), audit = async () => {},
   artifactRoot = tmpdir(), maxArtifactBytes = 8 * 1024 * 1024,
   maxArtifactTotalBytes = 32 * 1024 * 1024, maxArtifactFiles = 200,
-  allowedArtifactTypes = DEFAULT_ARTIFACT_TYPES }) {
+  allowedArtifactTypes = DEFAULT_ARTIFACT_TYPES, validateArtifactContent }) {
   if (typeof image !== 'string' || !/^[a-z0-9][a-z0-9./:_-]*@sha256:[a-f0-9]{64}$/.test(image) ||
       typeof authorize !== 'function' || typeof audit !== 'function' || !operations || typeof operations !== 'object' ||
       typeof buildRoot !== 'string' || typeof studyRoot !== 'string' || typeof artifactRoot !== 'string' ||
@@ -107,6 +123,11 @@ export function createContainerBuildAdapter({ image, buildRoot, studyRoot, opera
     throw new Error('allowedArtifactTypes must be a non-empty list of lowercase extensions')
   }
   const allowedTypes = [...allowedArtifactTypes]
+  if (validateArtifactContent !== undefined && typeof validateArtifactContent !== 'function') {
+    throw new Error('validateArtifactContent must be a function')
+  }
+  const contentPolicy = validateArtifactContent ?? (({ content }) => !content.includes(0))
+  const pendingArtifacts = new Map()
   const commands = new Map()
   for (const [name, argv] of Object.entries(operations)) {
     if (!/^[a-z][a-z0-9-]{0,63}$/.test(name) || !Array.isArray(argv) || !argv.length ||
@@ -134,7 +155,14 @@ export function createContainerBuildAdapter({ image, buildRoot, studyRoot, opera
   }
   return {
     id: 'container-build',
+    cancelSupported: false,
     capabilities: [...commands.keys()],
+    describeCapabilities() {
+      return {
+        execute: true, verify: true, cancel: false, collectArtifacts: true,
+        shutdown: true, healthCheck: true,
+      }
+    },
     async healthCheck() {
       try {
         await run(['version', '--format', '{{.Server.Version}}'])
@@ -153,8 +181,23 @@ export function createContainerBuildAdapter({ image, buildRoot, studyRoot, opera
           typeof item?.path === 'string' && !item.path.includes('..') && /^[a-f0-9]{64}$/.test(item.sha256 ?? '') &&
           Number.isSafeInteger(item.size) && item.size >= 0)
     },
-    async execute(operation, { signal } = {}) {
+    async collectArtifacts(executionId) {
+      if (typeof executionId !== 'string' || executionId === '') return []
+      const entries = pendingArtifacts.get(executionId)
+      if (entries === undefined) return []
+      pendingArtifacts.delete(executionId)
+      return entries.map((item) => ({
+        name: item.path, mediaType: item.mediaType, content: item.content,
+      }))
+    },
+    async shutdown() {
+      const cleared = pendingArtifacts.size
+      pendingArtifacts.clear()
+      return { cleared }
+    },
+    async execute(operation, { signal, execution } = {}) {
       const argv = commands.get(operation)
+      const executionId = typeof execution?.executionId === 'string' ? execution.executionId : null
       if (!argv || await authorize({
         operation, image, buildRoot, studyRoot,
         argv: [...argv], argvHash: sha256(JSON.stringify(argv)),
@@ -180,6 +223,14 @@ export function createContainerBuildAdapter({ image, buildRoot, studyRoot, opera
         try { await audit({ adapter: 'container-build', event, operation, name, ...detail }) } catch { /* audit must not hide the build result */ }
       }
       try {
+        const secondVerdict = await authorize({
+          operation, image, buildRoot, studyRoot, argv: [...argv],
+          argvHash: sha256(JSON.stringify(argv)), outputDirectory: outputDir,
+        })
+        if (secondVerdict !== true) {
+          await record('authorization_denied', { stage: 'post-workspace' })
+          throw new Error('Build operation denied')
+        }
         attempted = true
         await run(['create', '--name', name, '--label', 'forge.managed=' + name, '--pull=never', '--network=none', '--read-only', '--cap-drop=ALL',
           '--security-opt=no-new-privileges', '--pids-limit=128', '--memory=1g', '--cpus=2', '--user=65532:65532',
@@ -207,9 +258,14 @@ export function createContainerBuildAdapter({ image, buildRoot, studyRoot, opera
         }
         await record('exited', { exitCode })
         // Only successful builds export artifacts. Verification is entirely host-side.
-        const artifacts = exitCode === 0 ? await verifyArtifacts(outputDir, {
+        const verifiedArtifacts = exitCode === 0 ? await verifyArtifacts(outputDir, {
           maxArtifactBytes, maxArtifactTotalBytes, maxArtifactFiles, allowedArtifactTypes: allowedTypes,
+          validateArtifactContent: contentPolicy, includeContent: true,
         }) : []
+        const artifacts = verifiedArtifacts.map(({ content: _content, ...item }) => item)
+        if (executionId !== null && verifiedArtifacts.length > 0) {
+          pendingArtifacts.set(executionId, verifiedArtifacts)
+        }
         if (exitCode === 0) await record('artifacts_verified', { count: artifacts.length })
         return { exitCode, stdout: String(output.stdout), stderr: String(output.stderr), artifacts }
       } finally {

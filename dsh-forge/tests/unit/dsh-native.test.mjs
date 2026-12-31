@@ -85,7 +85,7 @@ test('createDshNativeAdapter 拒绝缺少父 Agent 或提供器，并在取消�
       }
     },
   }
-  const adapter = createDshNativeAdapter({ subagents })
+  const adapter = createDshNativeAdapter({ subagents, rolePresets: { research: 'forge-readonly' } })
   assert.equal(adapter.requiresCallerAgent, true)
   const controller = new AbortController()
   const execution = adapter.execute(task, {
@@ -109,6 +109,10 @@ test('createDshNativeAdapter 对规划/审查角色强制指定只读预设，�
   }
   const architect = { ...task, role: 'architect' }
   const adapter = createDshNativeAdapter({ subagents })
+  await assert.rejects(
+    adapter.execute(task, { context: { parentAgent: { id: 'parent' } } }),
+    (error) => error.code === 'ROLE_PRESET_REQUIRED',
+  )
   await assert.rejects(
     adapter.execute(architect, { context: { parentAgent: { id: 'parent' } } }),
     (error) => error.code === 'ROLE_PRESET_REQUIRED',

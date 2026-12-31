@@ -378,7 +378,7 @@ export function orchestrationToolDefinitions(service) {
       parameters: {
         type: 'object',
         properties: {
-          action: { type: 'string', enum: ['append', 'list', 'search', 'verify', 'revisions'] },
+          action: { type: 'string', enum: ['append', 'list', 'search', 'verify', 'revisions', 'import-craft'] },
           workflowId: { type: 'string', minLength: 1 },
           planId: { type: 'string', minLength: 1 },
           projectId: { type: 'string', minLength: 1 },
@@ -395,6 +395,7 @@ export function orchestrationToolDefinitions(service) {
           status: { type: 'string', enum: ['OBSERVED', 'DERIVED', 'INFERRED', 'UNKNOWN'] },
           taskId: { type: 'string', minLength: 1 },
           limit: { type: 'integer', minimum: 1, maximum: 5000 },
+          root: { type: 'string', minLength: 1, description: 'import-craft：Craft 项目根目录（读取 investigation/evidence.jsonl）' },
         },
         required: ['action'],
         additionalProperties: false,
@@ -432,6 +433,7 @@ export function apply(ctx, config = {}) {
     ...(options.maxAttempts !== undefined ? { maxAttempts: options.maxAttempts } : {}),
     ...(options.shouldRetry !== undefined ? { shouldRetry: options.shouldRetry } : {}),
     ...(options.independentVerify !== undefined ? { independentVerify: options.independentVerify } : {}),
+    ...(options.importRoots !== undefined ? { importRoots: options.importRoots } : {}),
     ...(options.adapters !== undefined ? { adapters: options.adapters } : {}),
   })
   let subagents
@@ -452,6 +454,7 @@ export function apply(ctx, config = {}) {
   }
   if (options.native !== false && nativeAvailable && !configuredAdapters.has('dsh-native')) {
     const rolePresets = nativeOptions.rolePresets ?? options.rolePresets ?? {
+      research: 'forge-readonly',
       architect: 'forge-readonly',
       reviewer: 'forge-readonly',
       'evidence-analyst': 'forge-readonly',

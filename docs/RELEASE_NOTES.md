@@ -1,5 +1,59 @@
 # 发布说明
 
+## v1.4.0 — 2026-12-31
+
+**完成 v1.3.0 后剩余的架构闭环：事件一致性、当前 checkpoint 恢复、任务预算字段、交付报告完整性、Craft 证据桥、Runtime 适配器生命周期和容器内容策略。**
+
+### 事件与持久化
+
+- 事件 payload 统一附带 `eventId / workflowId / taskId / fromState / toState / timestamp / actor / reason / correlationId`；多任务事件带 `taskIds`，任务事件通过与任务 state 关联的 workflowId 归属工作流。
+- 任务领取持久化 `currentRunId / maxAttempts / leaseExpiresAt`；完成、失败、重试、恢复时清理租约元数据；结果写入前校验 executionId，迟到旧执行不能提交。
+- 失败保存 `lastErrorClass`；`RETRY_WAIT` 保存 `nextRetryAt`；重规划、取消、暂停等事件带真实 from/to 状态与原因。
+- 任务预算在计划/任务创建时持久化，领取时不会用较小运行配置覆盖既有预算；成功清理错误/不确定标记；`requeue` 对 `uncertain / recoveryBlocked / leaseExpired / cancelRequested` 任务必须显式 `confirmStopped:true`，禁止直接清标记重跑。
+- checkpoint 快照增加 workflow revision、evidence revision/artifactHash/status 等引用；新增 `restoreCheckpoint`：仅在 checkpoint 仍为当前版本时修复未版本化的状态漂移，保留运行中任务的 live lease，拒绝陈旧 checkpoint 覆盖新结果，并校验缺失 artifact/evidence。
+- ForgeService 在计划创建、运行 settled 落盘及每次非活动 status 恢复路径自动校验/修复最新 checkpoint；status 返回 `recovery.checkpoint` 状态（current/restored/stale/failed）。
+
+### ForgeService / 报告 / Craft
+
+- `forge_report` 增加 `failed`（失败/阻塞/超时/需重规划项及错误分类、blockedBy）、证据来源 `evidence.sources`（含 source、limitations、revision、artifactHash、visibility）和 Markdown 的 Verified / Unverified / Failed or blocked 小节。
+- 证据账本/规格绑定读取失败不再被静默吞掉：报告带 `reportError` 与 limitations 标记，Markdown 输出证据来源与 limitations。
+- 任务输出完成事件记录 `inputs`（evidenceBindingDigest / specRef / planRevision），把每次结果绑定到输入证据版本与计划 revision。
+- 新模块 `dsh-forge/craft-bridge`：把 Craft `investigation/evidence.jsonl` 导入 SQLite 证据账本，保留来源/限制/派生关系；支持父子记录任意顺序、重复 id 跳过、坏行与缺失父证据显式报告。
+- 同一 Craft id 内容变化时，桥接生成带 `supersedes` 的新 revision 而非静默跳过；`import-craft` 受 ForgeService `importRoots` 白名单约束（默认当前工作目录，越界返回 `IMPORT_ROOT_DENIED`）。
+- `forge_evidence` 新增 `action=import-craft`（`root`），并保持 append/list/search/verify/revisions 全部可用。
+
+### Runtime 生命周期与容器
+
+- Runtime 执行前调用 Adapter `healthCheck`，只有明确 `available:true` 才继续，否则 fail-closed 并记录 `adapter_unavailable`；prepareTask/healthCheck/authorize/execute 全部受同一超时与取消信号约束，挂起健康检查不会卡死 worker。
+- 支持 Adapter `collectArtifacts(executionId, context)`：额外产物与任务完成在同一个 SQLite 事务中登记，产物引用、独立验证和输入绑定随任务状态持久化；能力声明与实际实现不一致会 fail-closed；声明 `idempotency:false` 的 Adapter 不会被自动重试。
+- `AdapterRegistry.shutdownAll` 支持逐 Adapter 审计回调，审计失败以 `auditError` 返回；`ForgeService.shutdown` 对数据库内所有项目写清理事件，不再只依赖内存中的 workflow 列表。
+- 容器授权在工作区扫描前和输出目录准备后各验证一次（第二次包含 outputDirectory 与 argvHash），拒绝时不创建容器并清理输出目录。
+- 容器产物增加默认内容策略（文本类声明文件含 NUL 字节即拒绝）与可选 `validateArtifactContent` 宿主钩子；保留类型/大小/数量/哈希校验与清理审计。
+- 容器校验后的产物内容在清理输出目录前缓存，通过 `collectArtifacts(executionId)` 一次性交给 Runtime 的 DurableStore 登记，报告可引用其 hash。
+- 容器新增 `describeCapabilities()` 与 `cancelSupported:false`；真实容器 smoke 增加 `/work` 只读写入失败断言。
+
+### 验证
+
+- `npm.cmd run check`：**391/391** 通过。
+- `node scripts/secret-scan.mjs`：通过。
+- 真实 DSH 宿主冒烟（固定版本、本地模拟模型响应）与 GitHub Actions 五作业（Windows/Ubuntu Node 22/24、真实容器隔离）在发布前复验。
+
+### 仍未完成（诚实边界）
+
+- 不提供完整历史事件重放或自动历史 checkpoint 回滚；当前恢复语义是“当前 checkpoint 一致性修复 + 事件审计”，历史恢复需后续事件版本/投影协议。
+- 容器 Adapter 仍是显式接入的独立接口，不由 ForgeService 默认注册；没有低权限 Docker 代理服务，宿主进程仍持有 Docker 控制面权限。
+- 真实外部模型、外部 REA 服务和目标机器 Docker 配置需单独验收；当前验证使用固定版本宿主/模拟模型与 CI 容器环境。
+
+### 升级说明
+
+- 从 1.3.0 升级：安装 `dsh-forge-1.4.0.tgz` 并重新加载 bundle patch；SQLite schema 仍为 4，无数据迁移。使用 `forge_evidence import-craft` 时如项目根不在当前工作目录，需通过 `apply(ctx, { importRoots: [...] })` 显式授权。
+- `forge-readonly`/`preset-forge-readonly` 保持不变；重新加载后确认 `forge_evidence` 的 `import-craft` 动作与只读预设已刷新。
+- 旧审批不跨进程持久化，升级后需重新签发；旧工作流与新事件字段兼容读取。
+
+### 制品
+
+- `dsh-forge-1.4.0.tgz`（SHA-256：`245e50a1262247a755d5b69e986ac9f9e3a5295d4ada768b2c3b68c3fe19eac7`）与 `dsh-forge-1.4.0.tgz.sha256`。
+
 ## v1.3.0 — 2026-12-31
 
 **完成 P1-A / P1-B / P1-C 与 P2-A / P2-B 的架构修复：任务不再假成功，失败可传播，取消/超时/审批/证据门禁都有持久化语义。**

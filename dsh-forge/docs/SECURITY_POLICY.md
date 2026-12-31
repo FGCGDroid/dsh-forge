@@ -22,7 +22,8 @@
   参数一变摘要就变，旧审批立即失效（SEC-004）。
 - 审批必须有过期时间；无过期时间直接判无效（防止变成永久授权）。
 - 审批必须带一次性 `nonce`；`ForgeService` 在匹配成功后立即消费，同一审批不能用于下一次尝试（包括自动重试）。
-- 工作流审批 scope 绑定 `project / taskId / taskHash / adapterName / attempt`；`taskHash` 覆盖 id、标题、阶段、角色与依赖。
+- 工作流审批 scope 绑定 `project / taskId / taskHash / adapterName / attempt`；`taskHash` 覆盖 id、标题、阶段、角色、依赖、acceptance、planRevision、specRef 与 evidenceBindingDigest，任一变化旧审批失效。
+- 审批 nonce 由 `createPolicyAuthorizer`/`decide({consumeApproval:true})` 在宿主进程内一次性消费并清理过期项；直接用 `decide` 做纯校验时不消费，直接执行路径必须启用消费或使用默认 authorizer。跨进程一次性需要宿主审批存储持久化。
 - 模型面的旧 `forge` 工具不再允许 `kind=grant`，返回 `POLICY_HOST_ONLY`；只有受信宿主或经 DSH 用户确认的 `forge_approve` 能签发。
 - 默认 TTL 5 分钟，由 `grantApproval` 显式传入。
 
@@ -64,7 +65,8 @@
 3. **不检测样本恶意性**：只保证结论有证据、状态不撒谎。
 4. **不保护解析器**：不解析二进制。
 5. **不替代宿主工具权限**：规划/审查/证据分析角色默认映射到只读 `forge-readonly` 预设，但执行角色仍需宿主按最小权限配置；角色预设缺失时原生调度 fail-closed。
-6. **容器适配器是独立接口**：真实隔离依赖 Docker 运行时与固定摘要镜像；容器 `/work` 只读、`/out` 经宿主重验后导出，清理失败会报错并写审计。
+6. **容器适配器是独立接口**：真实隔离依赖 Docker 运行时与固定摘要镜像；`/work` 只读、`/out` 经宿主重验后导出，执行前后两次授权、默认内容策略和清理审计生效，校验后的产物可在清理前通过 `collectArtifacts` 交给 Runtime 入账；清理失败会报错。它不由 ForgeService 默认接入。
+7. **Craft 证据导入**：`forge_evidence import-craft` 只允许 `ForgeService` 配置的 `importRoots`（默认当前工作目录）内的 `root`；越界返回 `IMPORT_ROOT_DENIED`。
 
 ## 8. 违规处理
 

@@ -1,5 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
+import { createHash } from 'node:crypto'
 
 import { ForgeStore } from '../../src/core/durable-store.js'
 import { AdapterRegistry, runReadyTasks } from '../../src/orchestration/runtime.js'
@@ -155,4 +156,102 @@ test('P1-A/B：结构化 verify、NEEDS_REPLAN 与稳定幂等键', async () => 
   } finally {
     store.close()
   }
+})
+
+test('P1-B：healthCheck 失败时 fail-closed，不调用 execute 并记录错误分类', async () => {
+  const store = new ForgeStore(':memory:')
+  try {
+    const project = store.createProject('health-check')
+    store.addTasks(project, [{ id: 'a', title: 'a' }])
+    let called = 0
+    const registry = new AdapterRegistry()
+    registry.register('unavailable', {
+      healthCheck: () => ({ available: false, reason: 'provider missing' }),
+      async execute() { called += 1; return { ok: true } },
+      verify: () => true,
+    })
+    const results = await runReadyTasks({
+      store, project, registry, selectAdapter: () => 'unavailable', authorize, timeoutMs: 1000,
+    })
+    assert.equal(called, 0)
+    assert.equal(results[0].state, 'failed')
+    assert.equal(results[0].errorClass, 'adapter_unavailable')
+    assert.equal(store.getTaskState(project, 'a').lastErrorClass, 'adapter_unavailable')
+  } finally { store.close() }
+})
+
+test('P1-B：collectArtifacts 额外产物与任务完成同事务登记，shutdown 结果可审计', async () => {
+  const store = new ForgeStore(':memory:')
+  try {
+    const project = store.createProject('collect-artifacts')
+    store.addTasks(project, [{ id: 'a', title: 'a' }])
+    const registry = new AdapterRegistry()
+    registry.register('collector', {
+      async healthCheck() { return { available: true } },
+      async execute() { return { ok: true } },
+      verify: (output) => output.ok === true,
+      collectArtifacts() {
+        return [{ name: 'notes.txt', mediaType: 'text/plain', content: 'collected side artifact' }]
+      },
+      async shutdown() { return { cleaned: 1 } },
+    })
+    const results = await runReadyTasks({
+      store, project, registry, selectAdapter: () => 'collector', authorize, timeoutMs: 1000,
+    })
+    assert.equal(results[0].state, 'succeeded')
+    const state = store.getTaskState(project, 'a')
+    assert.equal(state.collectedArtifacts.length, 1)
+    const ref = state.collectedArtifacts[0]
+    assert.equal(ref.name, 'notes.txt')
+    assert.equal(ref.hash, createHash('sha256').update('collected side artifact').digest('hex'))
+    assert.equal(store.getArtifact(project, ref.hash).content.toString('utf8'), 'collected side artifact')
+    const audited = []
+    const report = await registry.shutdownAll({ audit: async (entry) => { audited.push(entry) } })
+    assert.equal(report[0].status, 'ok')
+    assert.equal(audited.length, 1)
+    assert.equal(audited[0].name, 'collector')
+  } finally { store.close() }
+})
+
+test('P1-B：挂起的 healthCheck 也受执行超时约束，不能卡死 worker', async () => {
+  const store = new ForgeStore(':memory:')
+  try {
+    const project = store.createProject('health-timeout')
+    store.addTasks(project, [{ id: 'a', title: 'a' }])
+    const registry = new AdapterRegistry()
+    registry.register('hanging', {
+      healthCheck: () => new Promise(() => {}),
+      async execute() { throw new Error('must not execute') },
+      verify: () => true,
+    })
+    const started = Date.now()
+    const results = await runReadyTasks({
+      store, project, registry, selectAdapter: () => 'hanging', authorize, timeoutMs: 30,
+    })
+    assert.equal(results[0].state, 'timed_out')
+    assert.ok(Date.now() - started < 1000, 'pre-exec 阶段也必须被超时中断')
+    assert.equal(store.getTaskState(project, 'a').status, 'TIMED_OUT')
+  } finally { store.close() }
+})
+
+test('P1-B：声明非幂等的 Adapter 即使 shouldRetry 为真也不会自动重复执行', async () => {
+  const store = new ForgeStore(':memory:')
+  try {
+    const project = store.createProject('non-idempotent')
+    store.addTasks(project, [{ id: 'a', title: 'a' }])
+    let calls = 0
+    const registry = new AdapterRegistry()
+    registry.register('side-effect', {
+      describeCapabilities: () => ({ execute: true, verify: true, idempotency: false }),
+      async execute() { calls += 1; throw Object.assign(new Error('temporary network error'), { code: 'TRANSIENT' }) },
+      verify: () => true,
+    })
+    const results = await runReadyTasks({
+      store, project, registry, selectAdapter: () => 'side-effect', authorize,
+      timeoutMs: 1000, shouldRetry: async () => true, maxAttempts: 3,
+    })
+    assert.equal(calls, 1)
+    assert.equal(results[0].state, 'failed')
+    assert.equal(store.listTaskSummaries(project, ['a'])[0].attempts, 1)
+  } finally { store.close() }
 })

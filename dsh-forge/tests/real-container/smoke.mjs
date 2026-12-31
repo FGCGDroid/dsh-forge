@@ -18,6 +18,7 @@ try {
     "assert.equal(fs.readFileSync('/work/input.txt','utf8'),'public')",
     "assert.equal(fs.existsSync('/study/private.txt'),false)",
     "assert.throws(()=>fs.writeFileSync('/etc/forge-test','x'))",
+    "assert.throws(()=>fs.writeFileSync('/work/write-attempt','x'))",
     "assert.ok(Object.values(os.networkInterfaces()).flat().every(x=>x.internal))",
     "fs.writeFileSync('/out/output.txt','verified')",
   ].join(';')

@@ -16,7 +16,7 @@ import { asUntrusted } from '../security/untrusted.js'
 const MAX_DEPENDENCY_BYTES = 128 * 1024
 const MAX_OUTPUT_BYTES = 512 * 1024
 /** Roles whose presets must not inherit arbitrary command execution. */
-export const RESTRICTED_AGENT_ROLES = Object.freeze(['architect', 'reviewer', 'evidence-analyst'])
+export const RESTRICTED_AGENT_ROLES = Object.freeze(['research', 'architect', 'reviewer', 'evidence-analyst'])
 
 function normalizeRolePresets(input) {
   if (input === undefined || input === null) return {}

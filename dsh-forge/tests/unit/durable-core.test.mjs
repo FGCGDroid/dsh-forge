@@ -102,7 +102,8 @@ test('expired leases can be recovered and old tokens cannot finish', () => {
     assert.equal(store.getTaskState(project, 'a').uncertain, true)
     assert.equal(store.claim(project), null, '不确定执行状态不得自动恢复为可领取')
     assert.throws(() => store.finish(project, 'a', first.token, true), /lease/)
-    store.requeue(project, 'a')
+    assert.throws(() => store.requeue(project, 'a'), /uncertain|confirm/)
+    store.requeue(project, 'a', 3, { confirmStopped: true })
     const second = store.claim(project)
     assert.equal(second.attempt, 2)
     assert.throws(() => store.finish(project, 'a', first.token, true), /lease/)
@@ -181,5 +182,63 @@ test('retry backoff is persisted as RETRY_WAIT with nextRetryAt and promoted onl
     assert.ok(second)
     assert.equal(second.attempt, 2)
     assert.equal(store.getTaskState(project, 'a').nextRetryAt, undefined)
+  } finally { store.close() }
+})
+
+test('events carry stable envelope fields and task budget/lease metadata survives claims', () => {
+  const store = new ForgeStore(':memory:')
+  try {
+    const project = store.createProject('event-envelope')
+    store.addTasks(project, [{ id: 'a', title: 'a' }], { workflowId: 'wf-envelope', maxAttempts: 2 })
+    const claimed = store.claim(project, 60000, undefined, { maxAttempts: 5 })
+    const running = store.getTaskState(project, 'a')
+    assert.equal(running.maxAttempts, 5)
+    assert.equal(typeof running.leaseExpiresAt, 'string')
+    assert.throws(
+      () => store.finish(project, 'a', claimed.token, true, null, { executionId: 'stale-execution' }),
+      /Stale execution id/,
+    )
+    store.finish(project, 'a', claimed.token, false, null, {
+      reason: 'boom', errorClass: 'execution', executionId: claimed.runId,
+    })
+    const rows = store.db.prepare('SELECT type,payload,created_at FROM events WHERE project_id=? ORDER BY seq').all(project)
+      .map((row) => ({ type: row.type, ...JSON.parse(row.payload), created_at: row.created_at }))
+    const claimEvent = rows.find((row) => row.type === 'task.claimed')
+    const finishEvent = rows.find((row) => row.type === 'task.finished')
+    for (const event of [claimEvent, finishEvent]) {
+      assert.match(event.eventId, /^[0-9a-f-]{36}$/)
+      assert.equal(event.workflowId, 'wf-envelope')
+      assert.equal(event.taskId, 'a')
+      assert.equal(typeof event.timestamp, 'string')
+      assert.equal(event.actor, 'runtime')
+    }
+    assert.equal(claimEvent.fromState, 'READY')
+    assert.equal(claimEvent.toState, 'RUNNING')
+    assert.equal(claimEvent.correlationId, claimed.runId)
+    assert.equal(finishEvent.fromState, 'RUNNING')
+    assert.equal(finishEvent.toState, 'FAILED')
+    assert.equal(finishEvent.reason, 'boom')
+    assert.equal(finishEvent.correlationId, claimed.runId)
+    assert.equal(store.getTaskState(project, 'a').leaseExpiresAt, undefined)
+  } finally { store.close() }
+})
+
+test('checkpoint restore repairs unversioned drift, skips running leases, and never overwrites newer events', () => {
+  const store = new ForgeStore(':memory:')
+  try {
+    const project = store.createProject('checkpoint-restore')
+    store.addTasks(project, [{ id: 'a', title: 'a' }])
+    store.putArtifact(project, 'artifact-version')
+    const checkpoint = store.checkpoint(project)
+    store.db.prepare('UPDATE tasks SET title=? WHERE project_id=? AND id=?').run('corrupted title', project, 'a')
+    const restored = store.restoreCheckpoint(project, checkpoint.id)
+    assert.equal(restored.restoredTasks, 1)
+    assert.equal(store.listTaskSummaries(project, ['a'])[0].title, 'a')
+    assert.throws(() => store.restoreCheckpoint(project, checkpoint.id), /stale/)
+    const claim = store.claim(project)
+    assert.ok(claim)
+    const second = store.checkpoint(project)
+    assert.equal(store.restoreCheckpoint(project, second.id).skippedRunning, 1)
+    assert.equal(store.getTaskState(project, 'a').status, 'RUNNING')
   } finally { store.close() }
 })

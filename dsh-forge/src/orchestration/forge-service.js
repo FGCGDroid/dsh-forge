@@ -13,7 +13,7 @@
 
 import { mkdirSync } from 'node:fs'
 import { homedir } from 'node:os'
-import { dirname, join } from 'node:path'
+import { dirname, isAbsolute, join, relative, resolve } from 'node:path'
 
 import { ForgeStore } from '../core/durable-store.js'
 import { planGoal, submitPlan, validatePlan } from './planner.js'
@@ -21,6 +21,8 @@ import { AdapterRegistry, approvalTaskDigest, createPolicyAuthorizer, runReadyTa
 import { approvalDigest, decide, grantApproval, verifyApproval } from '../security/policy.js'
 import { EvidenceLedger, VISIBILITIES } from '../evidence/ledger.js'
 import { assessDrift, assessNeeds, createEvidenceBinding, normalizeNeeds, normalizeSpecRef } from '../evidence/needs.js'
+import { importCraftEvidence } from '../evidence/craft-bridge.js'
+import { realPath } from '../security/paths.js'
 
 const EVIDENCE_GATED_STAGES = new Set(['spec', 'build', 'check', 'review', 'deliver'])
 
@@ -86,9 +88,29 @@ function renderWorkflowReport(report) {
   ]
   if (report.evidence) {
     lines.push('', `Evidence records: ${report.evidence.total}`)
+    if (Array.isArray(report.evidence.sources) && report.evidence.sources.length > 0) {
+      lines.push('', '## Evidence sources', '', ...report.evidence.sources.map((source) => {
+        const product = source.source?.product ?? 'unknown'
+        const kind = source.kind ?? 'evidence'
+        const limitations = (source.limitations ?? []).join('; ')
+        return `- ${escapeCell(source.id)} [${escapeCell(source.status)}/${escapeCell(source.trustLevel)}] ${escapeCell(kind)} from ${escapeCell(product)} rev ${source.revision}${limitations ? ` — ${escapeCell(limitations)}` : ''}`
+      }))
+    }
   }
   if (report.spec) {
     lines.push('', `Spec binding: ${report.spec.stale ? 'stale' : 'current'} (${escapeCell(report.spec.bindingDigest)})`)
+  }
+  if (Array.isArray(report.verified) && report.verified.length > 0) {
+    lines.push('', '## Verified', '', ...report.verified.map((item) =>
+      `- ${escapeCell(item.taskId)} by ${escapeCell(item.verifier)} (${escapeCell((item.checks ?? []).join(', '))})`))
+  }
+  if (Array.isArray(report.unverified) && report.unverified.length > 0) {
+    lines.push('', '## Unverified', '', ...report.unverified.map((item) =>
+      `- ${escapeCell(item.taskId)}: ${escapeCell(item.reason)}`))
+  }
+  if (Array.isArray(report.failed) && report.failed.length > 0) {
+    lines.push('', '## Failed or blocked', '', ...report.failed.map((item) =>
+      `- ${escapeCell(item.taskId)} [${escapeCell(item.state)}] ${escapeCell(item.errorCode ?? item.errorClass ?? '')}`))
   }
   if (Array.isArray(report.residualRisks) && report.residualRisks.length > 0) {
     lines.push('', '## Residual risks', '', ...report.residualRisks.map((item) => `- [${item.source}] ${escapeCell(item.detail)}`))
@@ -113,6 +135,7 @@ export class ForgeService {
   #maxAttempts
   #shouldRetry
   #independentVerify
+  #importRoots = []
 
   constructor(options = {}) {
     if (!isObject(options)) throw new TypeError('ForgeService options must be an object')
@@ -142,6 +165,11 @@ export class ForgeService {
     this.#maxAttempts = options.maxAttempts ?? 1
     this.#shouldRetry = options.shouldRetry
     this.#independentVerify = options.independentVerify
+    const importRoots = options.importRoots ?? [process.cwd()]
+    if (!Array.isArray(importRoots) || importRoots.length === 0 || importRoots.some((root) => !nonEmpty(root))) {
+      throw new Error('importRoots must be a non-empty array of paths')
+    }
+    this.#importRoots = importRoots.map((root) => resolve(root))
     if (typeof this.#shouldRetry !== 'undefined' && typeof this.#shouldRetry !== 'function') {
       throw new Error('shouldRetry must be a function when provided')
     }
@@ -169,6 +197,44 @@ export class ForgeService {
       this.#store = new ForgeStore(this.#storePath)
     }
     return this.#store
+  }
+
+  #recoverProject(store, project) {
+    const expired = store.recoverExpired(project)
+    let checkpoint = null
+    try { checkpoint = store.latestCheckpoint(project) } catch (error) {
+      return { expired, checkpoint: { status: 'failed', error: safeMessage(error, this.#storePath) } }
+    }
+    if (!checkpoint) return { expired, checkpoint: null }
+    try {
+      const restored = store.restoreCheckpoint(project, checkpoint.id)
+      if (restored.restoredTasks > 0 || restored.restoredDependencies > 0) {
+        const fresh = store.checkpoint(project)
+        return {
+          expired,
+          checkpoint: {
+            id: fresh.id, previousId: checkpoint.id, status: 'restored',
+            restoredTasks: restored.restoredTasks, restoredDependencies: restored.restoredDependencies,
+            skippedRunning: restored.skippedRunning,
+          },
+        }
+      }
+      return {
+        expired,
+        checkpoint: {
+          id: checkpoint.id, status: 'current',
+          restoredTasks: 0, restoredDependencies: 0, skippedRunning: restored.skippedRunning,
+        },
+      }
+    } catch (error) {
+      const message = safeMessage(error, this.#storePath)
+      return {
+        expired,
+        checkpoint: {
+          id: checkpoint.id, status: /stale/i.test(message) ? 'stale' : 'failed', error: message,
+        },
+      }
+    }
   }
 
   #findApproval(scope) {
@@ -229,7 +295,13 @@ export class ForgeService {
   #enrichTask(record, task) {
     const planned = record.plan.tasks.find((item) => item.id === task.id)
     if (!planned) throw new Error('Task does not belong to the workflow plan')
-    return { ...planned, ...task, role: planned.role, stage: planned.stage, title: planned.title, dependencies: planned.dependencies }
+    return {
+      ...planned, ...task, role: planned.role, stage: planned.stage, title: planned.title, dependencies: planned.dependencies,
+      ...(record.plan.evidenceBinding ? { evidenceBindingDigest: record.plan.evidenceBinding.digest } : {}),
+      ...(record.plan.specRef ? { specRef: record.plan.specRef } : {}),
+      acceptance: Array.isArray(record.plan.acceptance) ? [...record.plan.acceptance] : [],
+      planRevision: record.plan.revision ?? 1,
+    }
   }
 
   #resolveAdapter(record, task) {
@@ -267,6 +339,15 @@ export class ForgeService {
         attempts: row?.attempts ?? 0,
         dependencies: [...(planned.dependencies ?? [])],
         verification: row?.taskState?.verification ?? null,
+        ...(row?.taskState?.lastErrorClass ? { lastErrorClass: row.taskState.lastErrorClass } : {}),
+        ...(row?.taskState?.errorCode ? { errorCode: row.taskState.errorCode } : {}),
+        ...(row?.taskState?.lastError ? { lastError: row.taskState.lastError } : {}),
+        ...(row?.taskState?.replanReason ? { replanReason: row.taskState.replanReason } : {}),
+        ...(Array.isArray(row?.taskState?.blockedBy) ? { blockedBy: [...row.taskState.blockedBy] } : {}),
+        ...(row?.taskState?.uncertain === true ? { uncertain: true } : {}),
+        ...(row?.taskState?.inputs ? { inputs: row.taskState.inputs } : {}),
+        ...(Array.isArray(row?.taskState?.collectedArtifacts)
+          ? { collectedArtifacts: row.taskState.collectedArtifacts } : {}),
       }
     })
     const active = Boolean(record.runPromise && !record.settled)
@@ -302,6 +383,7 @@ export class ForgeService {
       taskCount: tasks.length,
       counts,
       ...(record.error ? { error: record.error } : {}),
+      ...(record.checkpointError ? { checkpointError: record.checkpointError } : {}),
       tasks,
     }
   }
@@ -362,6 +444,7 @@ export class ForgeService {
         maxTasks: input.maxTasks ?? 20,
         requiredEvidence,
       })
+      plan.maxAttempts = this.#maxAttempts
       if (specRef) plan.specRef = specRef
       if (previous) {
         plan.revision = (previous.plan.revision ?? 1) + 1
@@ -391,7 +474,7 @@ export class ForgeService {
           revision: plan.revision,
           supersedes: plan.supersedes,
           reason: plan.replanReason,
-        })
+        }, { workflowId: plan.id, actor: 'planner', reason: plan.replanReason })
       }
       store.recordWorkflow(project, {
         workflowId: plan.id,
@@ -413,6 +496,7 @@ export class ForgeService {
         plan,
         planHash: submitted.planHash,
       }))
+      store.checkpoint(project)
       return {
         ok: true,
         workflowId: plan.id,
@@ -448,8 +532,11 @@ export class ForgeService {
     try {
       const record = this.#loadRecord(idInfo.id)
       if (!record) return { ok: false, error_code: 'WORKFLOW_NOT_FOUND', error: 'Workflow not found' }
-      if (!(record.runPromise && !record.settled)) this.#ensureStore().recoverExpired(record.project)
-      return { ok: true, ...this.#summarize(record) }
+      let recovery = null
+      if (!(record.runPromise && !record.settled)) {
+        recovery = this.#recoverProject(this.#ensureStore(), record.project)
+      }
+      return { ok: true, ...this.#summarize(record), ...(recovery ? { recovery } : {}) }
     } catch (error) {
       return { ok: false, error_code: 'STATUS_FAILED', error: safeMessage(error, this.#storePath) }
     }
@@ -499,7 +586,7 @@ export class ForgeService {
     } catch (error) {
       return { ok: false, error_code: 'STORE_UNAVAILABLE', error: safeMessage(error, this.#storePath) }
     }
-    store.recoverExpired(record.project)
+    this.#recoverProject(store, record.project)
     record.controller = new AbortController()
     record.parentAgent = parentAgent
     record.cancelRequested = false
@@ -564,6 +651,12 @@ export class ForgeService {
       } finally {
         record.parentAgent = null
         record.settled = true
+        try {
+          store.checkpoint(record.project)
+          record.checkpointError = null
+        } catch (error) {
+          record.checkpointError = safeMessage(error, this.#storePath)
+        }
       }
     })()
     return {
@@ -679,7 +772,7 @@ export class ForgeService {
       }
       const scope = {
         project: record.project, taskId: planned.id,
-        taskHash: approvalTaskDigest(planned), adapterName, attempt,
+        taskHash: approvalTaskDigest(this.#enrichTask(record, planned)), adapterName, attempt,
       }
       const granted = grantApproval({ action: 'adapter.execute', scope, actor: 'dsh-user', ttlMs })
       if (!granted.ok) {
@@ -755,6 +848,15 @@ export class ForgeService {
       }))
     report.verified = verified
     report.unverified = unverified
+    report.failed = summary.tasks
+      .filter((task) => ['FAILED', 'TIMED_OUT', 'BLOCKED', 'NEEDS_REPLAN'].includes(task.state))
+      .map((task) => ({
+        taskId: task.id, state: task.state,
+        ...(task.errorCode ? { errorCode: task.errorCode } : {}),
+        ...(task.lastErrorClass ? { errorClass: task.lastErrorClass } : {}),
+        ...(task.lastError ? { message: task.lastError } : {}),
+        ...(task.blockedBy ? { blockedBy: task.blockedBy } : {}),
+      }))
     let specDrift = null
     try {
       const ledger = new EvidenceLedger(this.#ensureStore())
@@ -769,6 +871,17 @@ export class ForgeService {
       report.evidence = {
         total: entries.length, byStatus, byTrustLevel,
         ids: entries.map((entry) => entry.evidence.id),
+        sources: entries.map((entry) => ({
+          id: entry.evidence.id,
+          kind: entry.evidence.evidence_type ?? entry.evidence.kind ?? null,
+          status: entry.evidence.status,
+          trustLevel: entry.trustLevel,
+          source: entry.evidence.source ?? null,
+          revision: entry.evidence.revision ?? 1,
+          artifactHash: entry.artifactHash,
+          visibility: entry.visibility,
+          limitations: Array.isArray(entry.evidence.limitations) ? entry.evidence.limitations : [],
+        })),
       }
       if (planBinding) {
         const drift = assessDrift({ binding: planBinding, ledger, project: summary.projectId })
@@ -799,7 +912,10 @@ export class ForgeService {
           detail: 'Bound evidence changed, expired or is missing; the plan must be revised before build/check/delivery',
         })
       }
-    } catch { /* report stays available without ledger enrichment */ }
+    } catch (error) {
+      report.reportError = safeMessage(error, this.#storePath)
+      report.limitations.push('证据账本或规格绑定读取失败：报告仅包含任务状态，不能视为证据完整。')
+    }
     return {
       ok: true,
       workflowId: summary.workflowId,
@@ -815,8 +931,8 @@ export class ForgeService {
     if (this.#closed) return this.#closedResult()
     if (!isObject(input)) return invalidArguments(['input must be an object'])
     const action = input.action
-    if (!['append', 'list', 'search', 'verify', 'revisions'].includes(action)) {
-      return invalidArguments(['action must be one of append, list, search, verify, revisions'])
+    if (!['append', 'list', 'search', 'verify', 'revisions', 'import-craft'].includes(action)) {
+      return invalidArguments(['action must be one of append, list, search, verify, revisions, import-craft'])
     }
     let store
     try { store = this.#ensureStore() } catch (error) {
@@ -867,6 +983,26 @@ export class ForgeService {
         }
         const id = ledger.verify(project, input.evidenceId, input.supportingId, input.verifier, input.result)
         return { ok: true, verificationId: id, evidence: ledger.get(project, input.evidenceId) }
+      }
+      if (action === 'import-craft') {
+        const policy = decide({ action: 'evidence.record', capability: 'WRITE', scope: { projectId: project } })
+        if (policy.decision !== 'ALLOW') return { ok: false, error_code: policy.reason_code, decision: policy }
+        if (!nonEmpty(input.root)) return invalidArguments(['root is required for import-craft'])
+        const rootReal = realPath(input.root)
+        const allowed = this.#importRoots.some((allowedRoot) => {
+          const rel = relative(realPath(allowedRoot), rootReal)
+          return rel === '' || (!rel.startsWith('..') && !isAbsolute(rel))
+        })
+        if (!allowed) {
+          return {
+            ok: false, error_code: 'IMPORT_ROOT_DENIED',
+            error: 'Craft evidence root is outside the configured allowed import roots',
+          }
+        }
+        const result = await importCraftEvidence({ project, root: rootReal, store, ledger })
+        return result.ok
+          ? { ok: true, ...result }
+          : { ok: false, error_code: 'CRAFT_EVIDENCE_IMPORT_FAILED', ...result }
       }
       const policy = decide({ action: 'evidence.read', capability: 'READ' })
       if (policy.decision !== 'ALLOW') return { ok: false, error_code: policy.reason_code, decision: policy }
@@ -934,7 +1070,23 @@ export class ForgeService {
     this.#shutdownPromise = (async () => {
       if (pending.length > 0) await Promise.allSettled(pending)
       let adapters = []
-      try { adapters = await this.#registry.shutdownAll() } catch { adapters = [{ name: '*', status: 'failed' }] }
+      let projects = new Set([...this.#workflows.values()].map((record) => record.project))
+      if (this.#store !== null) {
+        try {
+          for (const project of this.#store.listProjects()) projects.add(project.id)
+        } catch { /* keep the in-memory project set */ }
+      }
+      const shutdownAudit = async (entry) => {
+        if (this.#store === null) return
+        let firstError = null
+        for (const project of projects) {
+          try { this.#store.event(project, 'adapter.shutdown', entry, { actor: 'host' }) }
+          catch (error) { firstError ??= error }
+        }
+        if (firstError !== null) throw firstError
+      }
+      try { adapters = await this.#registry.shutdownAll({ audit: shutdownAudit }) }
+      catch { adapters = [{ name: '*', status: 'failed' }] }
       if (this.#ownsStore && this.#store !== null) {
         try {
           this.#store.close()

@@ -9,6 +9,10 @@ export function approvalTaskDigest(task) {
     stage: task?.stage,
     role: task?.role,
     dependencies: Array.isArray(task?.dependencies) ? [...task.dependencies].sort() : [],
+    acceptance: Array.isArray(task?.acceptance) ? [...task.acceptance] : [],
+    planRevision: Number.isSafeInteger(task?.planRevision) ? task.planRevision : 1,
+    evidenceBindingDigest: task?.evidenceBindingDigest ?? null,
+    specRef: task?.specRef ?? null,
   }
   return createHash('sha256').update(JSON.stringify(stable)).digest('hex')
 }
@@ -20,7 +24,9 @@ export function createPolicyAuthorizer(findApproval = () => null) {
       project, taskId: task.id, taskHash: approvalTaskDigest(task), adapterName, attempt: task.attempt,
     }
     const approval = await findApproval(scope)
-    return decide({ action: 'adapter.execute', capability: 'EXECUTE', scope, approval }).decision === 'ALLOW'
+    return decide({
+      action: 'adapter.execute', capability: 'EXECUTE', scope, approval, consumeApproval: true,
+    }).decision === 'ALLOW'
   }
 }
 
@@ -46,11 +52,17 @@ export class AdapterRegistry {
     return [...this.#adapters.keys()]
   }
   /** Shut down every registered adapter with a bounded, reportable cleanup. */
-  async shutdownAll({ timeoutMs = 5000, context = {} } = {}) {
+  async shutdownAll({ timeoutMs = 5000, context = {}, audit } = {}) {
     const report = []
+    const emit = async (entry) => {
+      if (typeof audit !== 'function') return
+      try { await audit({ ...entry }) } catch (error) { entry.auditError = errorText(error) }
+    }
     for (const [name, adapter] of this.#adapters) {
       if (typeof adapter.shutdown !== 'function') {
-        report.push({ name, status: 'not-implemented' })
+        const entry = { name, status: 'not-implemented' }
+        report.push(entry)
+        await emit(entry)
         continue
       }
       let timer
@@ -62,9 +74,13 @@ export class AdapterRegistry {
             timer.unref?.()
           }),
         ])
-        report.push({ name, status: 'ok', ...(result && typeof result === 'object' ? { result } : {}) })
+        const entry = { name, status: 'ok', ...(result && typeof result === 'object' ? { result } : {}) }
+        report.push(entry)
+        await emit(entry)
       } catch (error) {
-        report.push({ name, status: 'failed', error: errorText(error) })
+        const entry = { name, status: 'failed', error: errorText(error) }
+        report.push(entry)
+        await emit(entry)
       } finally {
         if (timer) clearTimeout(timer)
       }
@@ -89,7 +105,7 @@ function errorClassOf(error) {
 
 const NO_AUTO_RETRY = new Set([
   'authorization_denied', 'verification_failed', 'policy', 'validation', 'cancelled', 'timeout',
-  'needs_replan', 'evidence_insufficient', 'spec_stale',
+  'needs_replan', 'evidence_insufficient', 'spec_stale', 'adapter_unavailable',
 ])
 const defaultRetryDelay = (_error, task) => Math.min(300000,
   1000 * 2 ** Math.max(0, task.attempt - 1)) + Math.floor(Math.random() * 250)
@@ -126,6 +142,17 @@ async function requestAdapterCancel(adapter, execution, reason, context, graceMs
   }
 }
 
+function raceAbort(work, signal) {
+  if (signal?.aborted) return Promise.reject(signal.reason ?? withCode('Execution aborted', 'RUN_CANCELLED'))
+  const controller = new AbortController()
+  const aborted = new Promise((_, reject) => {
+    const onAbort = () => reject(signal.reason ?? withCode('Execution aborted', 'RUN_CANCELLED'))
+    signal?.addEventListener('abort', onAbort, { once: true })
+    controller.signal.addEventListener('abort', () => signal?.removeEventListener('abort', onAbort), { once: true })
+  })
+  return Promise.race([Promise.resolve().then(work), aborted]).finally(() => controller.abort())
+}
+
 /**
  * Run ready tasks until none remain. Adapter selection is supplied by the caller.
  *
@@ -155,7 +182,7 @@ export async function runReadyTasks({ store, project, registry, selectAdapter, a
   async function worker() {
     for (;;) {
       if (signal?.aborted || executions >= maxExecutions) return
-      const task = store.claim(project, timeoutMs + 5000, taskIds)
+      const task = store.claim(project, timeoutMs + 5000, taskIds, { maxAttempts })
       if (!task) {
         const next = store.nextRetryAt(project, taskIds)
         if (next === null || signal?.aborted || executions >= maxExecutions) return
@@ -198,18 +225,37 @@ export async function runReadyTasks({ store, project, registry, selectAdapter, a
       let authorized = false
       let adapter = null
       let verification = null
+      let inputBinding = null
+      let collectedArtifacts = null
+      let adapterCapabilities = null
       try {
-        const adapterTask = typeof prepareTask === 'function' ? await prepareTask(task) : task
+        const adapterTask = typeof prepareTask === 'function'
+          ? await raceAbort(() => prepareTask(task), controller.signal) : task
+        inputBinding = {
+          ...(typeof adapterTask.evidenceBindingDigest === 'string'
+            ? { evidenceBindingDigest: adapterTask.evidenceBindingDigest } : {}),
+          ...(adapterTask.specRef ? { specRef: adapterTask.specRef } : {}),
+          ...(Number.isSafeInteger(adapterTask.planRevision) ? { planRevision: adapterTask.planRevision } : {}),
+        }
         const adapterName = selectAdapter(adapterTask)
         adapter = registry.get(adapterName)
-        if (await authorize({ project, task: adapterTask, adapterName, execution }) !== true) {
+        adapterCapabilities = typeof adapter.describeCapabilities === 'function'
+          ? adapter.describeCapabilities() : null
+        if (typeof adapter.healthCheck === 'function') {
+          const health = await raceAbort(() => adapter.healthCheck({
+            task: adapterTask, execution, context: { ...(context ?? {}), execution },
+          }), controller.signal)
+          if (health?.available !== true) {
+            throw withCode('Adapter health check failed', 'ADAPTER_UNAVAILABLE')
+          }
+        }
+        if (await raceAbort(
+          () => authorize({ project, task: adapterTask, adapterName, execution }), controller.signal,
+        ) !== true) {
           throw withCode('Execution denied', 'AUTHORIZATION_DENIED')
         }
         authorized = true
         if (controller.signal.aborted) throw controller.signal.reason
-        const aborted = new Promise((_, reject) => controller.signal.addEventListener(
-          'abort', () => reject(controller.signal.reason), { once: true },
-        ))
         const execute = async () => {
           const output = await adapter.execute(adapterTask, {
             signal: controller.signal,
@@ -242,12 +288,25 @@ export async function runReadyTasks({ store, project, registry, selectAdapter, a
                 : [],
             }
           }
+          if (adapterCapabilities?.collectArtifacts === true && typeof adapter.collectArtifacts !== 'function') {
+            throw withCode('Adapter declares collectArtifacts but does not implement it', 'INVALID_CAPABILITIES')
+          }
+          if (typeof adapter.collectArtifacts === 'function' && adapterCapabilities?.collectArtifacts !== false) {
+            const value = await adapter.collectArtifacts(execution.executionId, {
+              task: adapterTask, context: { ...(context ?? {}), execution }, execution,
+            })
+            if (!Array.isArray(value)) throw withCode('Adapter collectArtifacts must return an array', 'INVALID_ARTIFACTS')
+            collectedArtifacts = value
+          }
           return output
         }
-        const output = await Promise.race([execute(), aborted])
+        const output = await raceAbort(execute, controller.signal)
         if (controller.signal.aborted) throw controller.signal.reason
         const hash = store.complete(project, task.id, task.token, JSON.stringify(output), 'application/json', {
           verification,
+          executionId: execution.executionId,
+          ...(Object.keys(inputBinding).length > 0 ? { inputs: inputBinding } : {}),
+          ...(collectedArtifacts !== null ? { additionalArtifacts: collectedArtifacts } : {}),
         })
         results.push({ id: task.id, state: 'succeeded', hash, verified: verification?.independent === true })
       } catch (error) {
@@ -274,6 +333,7 @@ export async function runReadyTasks({ store, project, registry, selectAdapter, a
               const cancellation = await requestAdapterCancel(adapter, execution, reason, context, cancelGraceMs)
               store.finish(project, task.id, task.token, false, null, {
                 timedOut: true,
+                executionId: execution.executionId,
                 reason: errorText(reason),
                 errorClass: 'timeout',
                 cancelConfirmed: cancellation.confirmed,
@@ -286,17 +346,19 @@ export async function runReadyTasks({ store, project, registry, selectAdapter, a
             if (error?.needsReplan === true || ['NEEDS_REPLAN', 'EVIDENCE_INSUFFICIENT', 'SPEC_STALE'].includes(code)) {
               store.needsReplan(project, task.id, task.token, {
                 reason: errorText(error), errorCode: code || 'NEEDS_REPLAN',
+                executionId: execution.executionId,
               })
               results.push({ id: task.id, state: 'needs_replan', error: errorText(error), errorClass: code.toLowerCase() })
             } else {
               const errorClass = errorClassOf(error)
               store.finish(project, task.id, task.token, false, null, {
-                reason: errorText(error), errorClass,
+                reason: errorText(error), errorClass, executionId: execution.executionId,
               })
               results.push({ id: task.id, state: 'failed', error: errorText(error), errorClass })
               let retry = false
+              const idempotent = adapterCapabilities?.idempotency !== false && adapter?.idempotent !== false
               if (authorized && !controller.signal.aborted && task.attempt < maxAttempts && shouldRetry &&
-                  !NO_AUTO_RETRY.has(errorClass)) {
+                  idempotent && !NO_AUTO_RETRY.has(errorClass)) {
                 try { retry = await shouldRetry(error, task) === true } catch { /* fail closed */ }
               }
               if (retry) {

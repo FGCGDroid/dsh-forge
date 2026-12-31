@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { existsSync, mkdtempSync, rmSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
@@ -127,6 +127,8 @@ test('DSH 工具入口：forge_plan 写入真实 SQLite，forge_run 由注册 Ad
       assert.equal(workflow.planHash, plan.planHash)
       assert.equal(reader.getProject(plan.projectId).id, plan.projectId)
       assert.ok(reader.getArtifact(plan.projectId, plan.planHash))
+      assert.ok(reader.db.prepare('SELECT COUNT(*) AS count FROM checkpoints WHERE project_id=?')
+        .get(plan.projectId).count >= 1, 'plan creation persists a current checkpoint')
     } finally {
       reader.close()
     }
@@ -148,6 +150,8 @@ test('DSH 工具入口：forge_plan 写入真实 SQLite，forge_run 由注册 Ad
     assert.equal(final.status, 'completed', JSON.stringify(final))
     assert.equal(final.counts.SUCCEEDED, plan.taskCount)
     assert.ok(final.tasks.every((task) => task.state === 'SUCCEEDED'))
+    assert.ok(mounted.service.store.db.prepare('SELECT COUNT(*) AS count FROM checkpoints WHERE project_id=?')
+      .get(plan.projectId).count >= 2, 'run settlement persists a current checkpoint')
     assert.deepEqual(executed, plan.tasks.map((task) => task.id), '执行顺序必须遵守 DAG 拓扑顺序')
 
     const status = await mounted.tools.get('forge_status').execute({ workflowId: plan.workflowId })
@@ -156,6 +160,7 @@ test('DSH 工具入口：forge_plan 写入真实 SQLite，forge_run 由注册 Ad
     assert.equal(status.planId, plan.planId)
     assert.equal(status.status, 'completed')
     assert.equal(status.counts.SUCCEEDED, plan.taskCount)
+    assert.equal(status.recovery?.checkpoint?.status, 'current')
     const statusAlias = await mounted.tools.get('forge_status').execute({ planId: plan.planId })
     assert.equal(statusAlias.ok, true)
 
@@ -199,6 +204,10 @@ test('forge_run 在缺少审批时不执行 Adapter，并把真实失败状态�
     assert.equal(final.status, 'blocked')
     assert.ok(final.counts.FAILED >= 1)
     assert.ok(final.counts.BLOCKED >= 1)
+    const failedReport = await mounted.tools.get('forge_report').execute({ workflowId: plan.workflowId })
+    assert.equal(failedReport.ok, true, JSON.stringify(failedReport))
+    assert.ok(failedReport.report.failed.length >= 1)
+    assert.match(failedReport.rendered, /Failed or blocked/)
   } finally {
     await mounted.cleanup()
     rmSync(dir, { recursive: true, force: true })
@@ -544,6 +553,11 @@ test('P1-C/P1-A 证据门禁与重规划：缺证据停 needs_replan，写入证
     const completed = await mounted.service.waitFor(replanned.workflowId)
     assert.equal(completed.status, 'completed', JSON.stringify(completed))
     assert.equal(completed.counts.SUCCEEDED, replanned.taskCount)
+    const evidenceReport = await mounted.tools.get('forge_report').execute({ workflowId: replanned.workflowId })
+    assert.equal(evidenceReport.ok, true, JSON.stringify(evidenceReport))
+    assert.ok(evidenceReport.report.evidence.sources.some((source) =>
+      source.id === 'ev-license-1' && source.source?.product === 'test-collector' &&
+      source.limitations.includes('declaration extraction only; not a legal audit')))
 
     const revisions = await mounted.tools.get('forge_evidence').execute({
       action: 'revisions', workflowId: plan.workflowId, evidenceId: 'ev-license-1',
@@ -618,8 +632,57 @@ test('P1-C 规格绑定：被引用证据出现新 revision 时停 SPEC_STALE，
     const completed = await mounted.service.waitFor(replanned.workflowId)
     assert.equal(completed.status, 'completed', JSON.stringify(completed))
     assert.equal(executed.includes('spec'), true)
+    assert.ok(completed.tasks.every((task) =>
+      task.inputs?.specRef?.revision === 2 &&
+      task.inputs?.planRevision === 2 &&
+      task.inputs?.evidenceBindingDigest === replanned.evidenceBindingDigest))
     const currentReport = await mounted.tools.get('forge_report').execute({ workflowId: replanned.workflowId })
     assert.equal(currentReport.report.spec.stale, false)
+  } finally {
+    await mounted.cleanup()
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test('forge_evidence import-craft：把 Craft 文件证据桥接到 SQLite 账本并只导入新增记录', async () => {
+  const dir = tempDir()
+  const dbPath = join(dir, 'forge.db')
+  const root = join(dir, 'craft')
+  mkdirSync(join(root, 'investigation'), { recursive: true })
+  const record = {
+    schema_version: '1.0', id: 'craft-file-1', status: 'OBSERVED',
+    claim: 'source file was read', source: { product: 'craft-mode' },
+    timestamp: new Date().toISOString(), environment: { os: 'test', runtime: 'node' },
+    limitations: ['fixture only'], location: { path: 'src/a.js' }, evidence_type: 'source-file',
+  }
+  writeFileSync(join(root, 'investigation', 'evidence.jsonl'), JSON.stringify(record) + '\n')
+  const mounted = mountPlugin({ dbPath, importRoots: [root] })
+  try {
+    const projectId = mounted.service.store.createProject('craft-bridge-service')
+    const first = await mounted.tools.get('forge_evidence').execute({
+      action: 'import-craft', projectId, root,
+    })
+    assert.equal(first.ok, true, JSON.stringify(first))
+    assert.deepEqual(first.imported, ['craft-file-1'])
+    const list = await mounted.tools.get('forge_evidence').execute({
+      action: 'list', projectId,
+    })
+    assert.equal(list.ok, true, JSON.stringify(list))
+    assert.equal(list.count, 1)
+    assert.equal(list.items[0].evidence.source_ref, 'src/a.js')
+    assert.ok(list.items[0].evidence.scope.includes('craft'))
+    const second = await mounted.tools.get('forge_evidence').execute({
+      action: 'import-craft', projectId, root,
+    })
+    assert.equal(second.ok, true, JSON.stringify(second))
+    assert.deepEqual(second.imported, [])
+    assert.deepEqual(second.skipped, ['craft-file-1'])
+
+    const denied = await mounted.tools.get('forge_evidence').execute({
+      action: 'import-craft', projectId, root: dir,
+    })
+    assert.equal(denied.ok, false)
+    assert.equal(denied.error_code, 'IMPORT_ROOT_DENIED')
   } finally {
     await mounted.cleanup()
     rmSync(dir, { recursive: true, force: true })

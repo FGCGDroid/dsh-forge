@@ -16,6 +16,7 @@ import { createHash, randomUUID } from 'node:crypto'
 export const POLICY_ID = 'dsh-forge/policy@1'
 export const DECISIONS = Object.freeze(['ALLOW', 'DENY', 'REQUIRE_APPROVAL'])
 export const CAPABILITIES = Object.freeze(['READ', 'WRITE', 'EXECUTE', 'NETWORK', 'SYSTEM'])
+const consumedNonces = new Map()
 
 /** 默认拒绝：只有登记在册的动作才可能被允许 */
 export const REGISTRY = Object.freeze({
@@ -71,7 +72,9 @@ export function decide(input = {}) {
     }
 
     if (entry.requiresApproval === true) {
-      const approved = verifyApproval(input.approval, { action, scope: input.scope }, input.now)
+      const approved = verifyApproval(input.approval, { action, scope: input.scope }, input.now, {
+        consume: input.consumeApproval === true,
+      })
       if (!approved.ok) {
         return decision('REQUIRE_APPROVAL', approved.reason_code, { scope: action, detail: approved.detail })
       }
@@ -87,6 +90,28 @@ export function decide(input = {}) {
 /** 操作摘要：绑定动作与关键参数（参数一变，摘要就变 → 审批失效） */
 export function approvalDigest(action, scope) {
   return createHash('sha256').update(`${action}\u0000${JSON.stringify(scope ?? null)}`, 'utf8').digest('hex')
+}
+
+/**
+ * Atomically consume a nonce in this host process. The map is pruned by
+ * expiry, and a replay returns APPROVAL_REPLAYED. Cross-process persistence is
+ * the responsibility of the host approval store.
+ */
+export function consumeApproval(approval, now = Date.now()) {
+  const nonce = typeof approval?.nonce === 'string' ? approval.nonce.trim() : ''
+  if (nonce === '') return { ok: false, reason_code: 'APPROVAL_NONCE_MISSING', detail: '审批缺少一次性 nonce' }
+  for (const [key, expiresAt] of consumedNonces) {
+    if (expiresAt <= now) consumedNonces.delete(key)
+  }
+  const expires = typeof approval.expires_at === 'string' ? Date.parse(approval.expires_at) : NaN
+  if (!Number.isFinite(expires) || expires <= now) {
+    return { ok: false, reason_code: 'APPROVAL_EXPIRED', detail: '审批已过期' }
+  }
+  if (consumedNonces.has(nonce)) {
+    return { ok: false, reason_code: 'APPROVAL_REPLAYED', detail: '审批 nonce 已被消费，不能重放' }
+  }
+  consumedNonces.set(nonce, expires)
+  return { ok: true }
 }
 
 /** 创建一份审批（一次性、带过期时间） */
@@ -112,7 +137,7 @@ export function grantApproval({ action, scope = null, actor = null, ttlMs = 5 * 
  * 校验审批是否仍然有效（§6.4：关键参数变化必须重新审批）。
  * @returns {{ok: boolean, reason_code?: string, detail?: string}}
  */
-export function verifyApproval(approval, expected, now = Date.now()) {
+export function verifyApproval(approval, expected, now = Date.now(), options = {}) {
   if (approval === null || typeof approval !== 'object') {
     return { ok: false, reason_code: 'APPROVAL_MISSING', detail: '该动作需要逐次审批' }
   }
@@ -130,5 +155,6 @@ export function verifyApproval(approval, expected, now = Date.now()) {
   if (typeof approval.nonce !== 'string' || approval.nonce.trim() === '') {
     return { ok: false, reason_code: 'APPROVAL_NONCE_MISSING', detail: '审批缺少一次性 nonce' }
   }
+  if (options?.consume === true) return consumeApproval(approval, now)
   return { ok: true }
 }
