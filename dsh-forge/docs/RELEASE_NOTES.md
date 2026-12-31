@@ -1,3 +1,23 @@
+## v1.6.1
+
+本版修复 DSH 兼容性声明与当前 REA 提供器未接入的问题，适用于实测的 DSH `0.4.1-alpha.1`。
+
+### 修复
+
+- **DSH 版本门禁**：`package.json.engines` 新增 `"dsh": "^0.4.1-alpha.1"`（保留 `"node": ">=22.13.0"`），未来 DSH 超出已验证范围时宿主可返回 `incompatible-version`，不再静默加载到未验证版本。
+- **REA 提供器自动接入**：`apply()` 在存在 DSH `tools` 服务时自动注册 `rea-workbench` 提供器，动态读取当前调用 Agent 作用域内的 `mcp__rea__*` 工具；当前已安装的 `dsh-rea-workbench` 无需额外配置即可为 Function Analysis、Reference Analysis（Xrefs/Callers/Callees）、Call Graph、Deep Coverage、Feature Trace、Runtime Analysis 提供路由。
+- **提供器能力按域健康检查**：`ReaEngine.capabilitiesWithHealth()` 依据当前 Agent 可见的实际 MCP 工具报告每一能力域的 `available` 与 `provider_health`；单个能力缺少工具不会再把整个提供器的其他能力误报为不可用。
+- **工具选择与只读默认授权**：`forge_rea input` 支持 `{tool: "analyze_function", args: {...}}` 或 `input.tool` 在能力允许集合中选择具体 MCP 工具。默认授权仅放行本地有界分析和只读映射工具；写/系统工具（如 `observe_native_calls`、`instrument_with_frida`）必须由宿主提供 `reaAuthorizer` 并遵守工作台自身门禁/创造模式授权。
+- **显式禁用/自定义**：`apply(ctx, { autoReaTools: false })` 可关闭自动提供器；`reaProviders`、`reaEngine`、`reaAuthorizer`、`reaTimeoutMs` 仍按原接口覆盖。`rea.provider.analyze` 仍为 L4 风险动作。
+- **错误语义**：未授权 REA 分析返回带 `REA_AUTHORIZATION_REQUIRED` code 的明确失败；提供器能力未注册/不健康/无权限作用域分别失败，不伪造结果。
+
+### 验证
+
+- 真实 DSH `0.4.1-alpha.1` 插件冒烟新增验证：自动发现 `rea-workbench`，`forge_rea capabilities` 返回 `function-analysis` 可用，`forge_rea analyze` 经真实 DSH ToolsService 批处理调用 MCP 工具并返回结果。
+- 当前桌面 DSH `0.4.1-alpha.1` 经插件管理器热重载后确认加载 v1.6.1：`forge_rea capabilities` 中六个提供器能力均为 `available=true`；实际 `runtime-analysis` → `list_frida_devices` 已到达 REA MCP，因本机未安装 `frida` 包返回 `capability_unavailable`（证明路由与错误传播生效，不代表 Frida 运行时结果已验收）。
+- 新增 apply 自动提供器、动态 Agent 路由、工具选择、默认授权边界、按域健康检查和 `engines.dsh` 清单回归。
+- 全量测试、Secret Scan、真实 DSH 冒烟与 GitHub Actions 于本版发布前重新执行。
+
 ## v1.6.0
 
 本版完成 FORGE 2.0 剩余架构项在本地可验证范围内的收口：REA 能力矩阵、Knowledge/UI、Craft 自动构建接线与 11 阶段流水线、跨引擎 Artifact Contract、默认产物外置、统一 Adapter JSON Schema 执行面、进程内资源额度/项目写锁与 L0–L5 风险映射。

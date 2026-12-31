@@ -36,6 +36,7 @@ import { buildReport, checkEvidenceRefs, renderMarkdown, renderReport, SUPPORTED
 import { ForgeService } from './src/orchestration/forge-service.js'
 import { createDshNativeAdapter } from './src/orchestration/dsh-native.js'
 import { ReaEngine, AnalysisProviders, reaToolDefinition } from './src/engines/rea/index.js'
+import { createDshReaWorkbenchProvider, createDefaultDshReaAuthorizer } from './src/adapters/dsh-rea.js'
 import {
   buildEngineTools as buildCraftEngineTools,
   exploreToolDefinition as craftExploreToolDefinition,
@@ -549,6 +550,7 @@ export function apply(ctx, config = {}) {
     ...(options.adapters !== undefined ? { adapters: options.adapters } : {}),
   })
   let reaEngine = options.reaEngine
+  let automaticReaProvider = false
   if (reaEngine !== undefined) {
     if (typeof reaEngine?.capabilities !== 'function' || typeof reaEngine?.analyze !== 'function') {
       throw new Error('reaEngine must expose capabilities() and analyze()')
@@ -558,6 +560,13 @@ export function apply(ctx, config = {}) {
     if (options.reaProviders !== undefined) {
       if (!Array.isArray(options.reaProviders)) throw new Error('reaProviders must be an array')
       for (const provider of options.reaProviders) providers.register(provider)
+    } else if (options.autoReaTools !== false &&
+        typeof ctx.tools?.get === 'function' && typeof ctx.tools?.execute === 'function') {
+      providers.register(createDshReaWorkbenchProvider({
+        tools: ctx.tools,
+        agentFor: (context) => context?.agent,
+      }))
+      automaticReaProvider = true
     }
     reaEngine = new ReaEngine({
       providers,
@@ -567,8 +576,12 @@ export function apply(ctx, config = {}) {
   if (options.reaAuthorizer !== undefined && typeof options.reaAuthorizer !== 'function') {
     throw new Error('reaAuthorizer must be a function')
   }
+  let reaAuthorizer = options.reaAuthorizer
+  if (typeof reaAuthorizer !== 'function' && automaticReaProvider) {
+    reaAuthorizer = createDefaultDshReaAuthorizer()
+  }
   service.reaEngine = reaEngine
-  if (typeof options.reaAuthorizer === 'function') service.reaAuthorizer = options.reaAuthorizer
+  if (typeof reaAuthorizer === 'function') service.reaAuthorizer = reaAuthorizer
   let subagents
   try {
     subagents = typeof ctx.get === 'function' ? ctx.get('subagents') : undefined

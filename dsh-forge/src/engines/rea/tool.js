@@ -24,13 +24,14 @@ export function reaToolDefinition(engine, { authorize, localAllowed = true } = {
     description: 'REA 能力矩阵与受控分析：capabilities 列出 12 个能力域及本地/提供器路由；'
       + 'analyze 先经宿主授权回调，再按超时/取消/健康检查调用本地实现或注册的 REA 提供器。'
       + 'Function Analysis、Xrefs/Callers/Callees、Call Graph、Deep Coverage、Feature Trace、Runtime Analysis '
-      + '属于提供器能力，未注册健康提供器时明确失败，不伪造结果。',
+      + '属于提供器能力；当前已安装的 dsh-rea-workbench MCP 工具会按调用 Agent 作用域自动接入，'
+      + '默认只读映射与本地分析放行，写/系统工具需要宿主 reaAuthorizer 与工作台门禁，未注册健康提供器时明确失败。',
     parameters: {
       type: 'object',
       properties: {
         action: { type: 'string', enum: ['capabilities', 'analyze'] },
         capability: { type: 'string', enum: REA_CAPABILITY_MATRIX.map((entry) => entry.id) },
-        input: { type: 'object', additionalProperties: true, description: '按能力域传入，例如 triage/static-analysis 的 path、version-compare 的 before/after、protocol-analysis 的 har、license-analysis 的 document' },
+        input: { type: 'object', additionalProperties: true, description: '按能力域传入，例如 triage/static-analysis 的 path、version-compare 的 before/after、protocol-analysis 的 har、license-analysis 的 document；提供器能力可用 {tool:"analyze_function", args:{...}} 或 input.tool 选择该能力允许的具体 REA MCP 工具' },
         providerId: { type: 'string', minLength: 1 },
         timeoutMs: { type: 'integer', minimum: 1, maximum: 3600000 },
       },
@@ -52,11 +53,14 @@ export function reaToolDefinition(engine, { authorize, localAllowed = true } = {
         if (policy.decision !== 'ALLOW') {
           return errorResult(policy.reason_code, 'REA capabilities denied by policy', { decision: policy })
         }
+        const matrix = typeof engine.capabilitiesWithHealth === 'function'
+          ? await engine.capabilitiesWithHealth(context)
+          : engine.capabilities()
         return {
           ok: true,
-          capabilities: engine.capabilities(),
+          capabilities: matrix,
           policy,
-          note: 'local=true 表示内置实现；provider_required=true 必须注册并授权外部提供器（Ghidra/JADX/Frida/REA bridge 等）。',
+          note: 'local=true 表示内置实现；provider_required=true 由外部提供器执行（当前 DSH 已安装 dsh-rea-workbench 时自动注册 rea-workbench）；available 依据当前 Agent 作用域内工具健康状态。',
         }
       }
       if (args.action !== 'analyze') {
@@ -107,6 +111,7 @@ export function reaToolDefinition(engine, { authorize, localAllowed = true } = {
           ...(context?.signal instanceof AbortSignal ? { signal: context.signal } : {}),
           ...(args.timeoutMs !== undefined ? { timeoutMs: args.timeoutMs } : {}),
           ...(args.providerId !== undefined ? { providerId: args.providerId } : {}),
+          context,
         })
         return { ok: true, ...result, policy }
       } catch (error) {

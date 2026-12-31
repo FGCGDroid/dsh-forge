@@ -1,6 +1,6 @@
 # 深锻 · Forge
 
-Forge 提供软件研究与独立重建的共享核心、证据/知识账本和 DSH 调度接口。当前版本 **v1.6.0** 对齐《FORGE 2.0 完整架构与重构方案》：内置 Craft 引擎工具 `forge_craft_*`、自包含 G1–G5 门禁、Craft 自动构建合同与独立 BuildWorkspace、REA 12 域能力矩阵与提供器路由、Knowledge 知识库与离线 UI、统一 Adapter JSON Schema 执行面、跨引擎结构化 Artifact Contract、L0–L5 风险映射、进程内资源额度/项目写锁，以及默认产物外置存储。现有 `forge` 预设工具继续提供契约、策略和报告操作；工作流使用 15 态任务机、失败传播、可确认取消、证据 revision/重规划、审批绑定与独立宿主验证记录。
+Forge 提供软件研究与独立重建的共享核心、证据/知识账本和 DSH 调度接口。当前版本 **v1.6.1**（实测 DSH `0.4.1-alpha.1`，`engines.dsh` 固定为 `^0.4.1-alpha.1`）对齐《FORGE 2.0 完整架构与重构方案》：内置 Craft 引擎工具 `forge_craft_*`、自包含 G1–G5 门禁、Craft 自动构建合同与独立 BuildWorkspace、REA 12 域能力矩阵与提供器路由（自动接入已安装 `dsh-rea-workbench` 的 MCP 工具）、Knowledge 知识库与离线 UI、统一 Adapter JSON Schema 执行面、跨引擎结构化 Artifact Contract、L0–L5 风险映射、进程内资源额度/项目写锁，以及默认产物外置存储。现有 `forge` 预设工具继续提供契约、策略和报告操作；工作流使用 15 态任务机、失败传播、可确认取消、证据 revision/重规划、审批绑定与独立宿主验证记录。
 
 ## 快速检查
 
@@ -54,7 +54,7 @@ DSH 测试使用固定版本的真实 Agent 和本地模拟模型响应，无需
 - `forge_evidence`：追加证据、写入 supersedes revision、查询/检索/修订历史，并用独立支持证据验证；`import-craft` 可在 `importRoots` 允许目录内把 Craft 文件证据桥接到 SQLite。证据不足会使受门禁阶段停为 `needs_replan`，被绑定证据变化或过期会停为 `SPEC_STALE`。
 - `forge_knowledge`：`append / get / list / search / retrieve / revisions`；知识项带 `kind/title/content/tags/source_evidence_ids/relationships/confidence` 等字段，`supersedes` 保持同 kind 生成新 revision；检索分层且向量未配置时明确降级。
 - `forge_ui`：`render` 返回工作流离线只读 HTML 仪表盘（CSP 禁止脚本，动态内容全部转义；不写文件、不启动服务）。
-- `forge_rea`：`capabilities` 返回 12 域矩阵与提供器；`analyze` 先走策略，再按能力/路由执行本地有界分析或宿主授权的提供器。Function Analysis、Xrefs/Callers/Callees、Call Graph、Deep Coverage、Feature Trace、Runtime Analysis 为提供器能力；没有注册健康提供器时 fail-closed，不伪造结果。
+- `forge_rea`：`capabilities` 返回 12 域矩阵与当前 Agent 作用域内的真实提供器健康；`analyze` 先走策略，再按能力/路由执行本地有界分析或提供器。Function Analysis、Xrefs/Callers/Callees、Call Graph、Deep Coverage、Feature Trace、Runtime Analysis 自动接入已安装 `dsh-rea-workbench` 的 `mcp__rea__*` 工具；`input` 可用 `{tool:"analyze_function", args:{...}}` 选择该能力允许的具体工具。默认仅放行本地分析与只读映射，写/系统工具需要宿主 `reaAuthorizer` 并遵守工作台门禁/创造模式授权；没有可见健康工具时 fail-closed。
 - **内置 Craft 工具** `forge_craft_explore/checkpoint/run/requirements/spec/plan/edit/test/review/evidence/mode/gate/task`：默认注册，可用 `builtinCraftTools: false` 关闭。`forge_craft_gate` 只读评估 G1–G5；`forge_craft_spec` 写入已受模式、策略和路径边界约束；`forge_craft_run` 阶段为 requirements/mode/study/capture/spec/plan/gates/build/check/review/deliver。
 
 ### 统一执行面与产物契约
@@ -71,6 +71,8 @@ DSH 测试使用固定版本的真实 Agent 和本地模拟模型响应，无需
 
 ## 配置外部 REA 提供器
 
+当前 DSH 已安装并启用 `dsh-rea-workbench` 时，`apply()` 会自动注册 `rea-workbench` 提供器：每次 `forge_rea` 调用都解析当前 DSH Agent 作用域内的 `mcp__rea__*` 工具，并按能力域做健康检查；无需再手工传 `reaProviders`。默认授权只允许只读映射，运行时/写工具仍需宿主配置 `reaAuthorizer`。可用 `autoReaTools: false` 禁用自动接入。
+
 ```js
 import { apply, AnalysisProviders, ReaEngine } from 'dsh-forge'
 import { createDshReaProvider } from 'dsh-forge/dsh-rea'
@@ -83,13 +85,15 @@ apply(ctx, {
 })
 ```
 
-也可传 `reaEngine` 覆盖默认实例，或传 `reaTimeoutMs` 限制默认超时。宿主授权回调拒绝时，提供器路由不会调用任何工具。外部真实服务结果仍需逐项验收。
+也可传 `reaEngine` 覆盖默认实例，或传 `reaTimeoutMs` 限制默认超时。宿主授权回调拒绝时，提供器路由不会调用任何工具。`createDshReaProvider` 支持固定 `agent` 或按调用解析的 `agentFor(context)`，`allowedTools` 限制能力可调用的工具集合；`createDefaultDshReaAuthorizer` 只允许本地模块和只读 MCP 工具。外部真实服务结果仍需逐项验收。
 
 ## 安全与兼容性
 
 宿主负责提供可信的权限配置、输入筛选、审批与结果验证。应用层路径检查无法限制任意宿主进程。`forge-readonly` 预设由本包 patch 插入；宿主需确保升级后重新应用 patch，否则严格角色隔离会在缺失预设时拒绝启动该角色。Runtime 在执行前以 `available===true` fail-closed 调用 `healthCheck`，支持 `collectArtifacts(executionId, context)` 把额外产物与任务完成同事务登记；`shutdownAll` 清理结果可写审计且审计错误随报告返回。容器接口需要可信的本地 Docker 服务和预先加载的固定镜像，默认不会下载镜像；工作区准备后会再次授权，产物有默认二进制伪装文本拒绝策略与可选内容策略钩子。实际容器隔离验收需在具备该环境的机器上运行。
 
 当前本地静态分析不执行样本。复杂反编译、动态分析和协议分析由宿主注册的提供器完成；插件自身不调用 Ghidra/JADX/Frida/Playwright 等外部应用。真实模型长任务、真实 REA 外部服务、目标机器 Docker、跨进程写锁与向量服务未在本轮本地测试中验收，不能标为已完成。功能覆盖和剩余边界见 [架构验收记录](docs/FORGE_2_ACCEPTANCE.md)。
+
+DSH 版本由 `package.json.engines.dsh` 约束为 `^0.4.1-alpha.1`；如果运行中的 DSH 超出该范围，宿主会拒绝加载并给出 `incompatible-version`，而不是静默运行未验证版本。
 
 ## 安装与贡献
 

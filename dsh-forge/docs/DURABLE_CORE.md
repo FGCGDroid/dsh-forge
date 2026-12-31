@@ -46,7 +46,7 @@ try {
 | `forge_evidence` | 证据账本操作 | append（可 supersedes）/list/search/retrieve/revisions/verify/import-craft；retrieve 按精确字段→标签→全文→关系图→可选向量分层；import-craft 受 `importRoots` 路径白名单约束，同 id 内容变化写新 revision；缺失证据会触发 EVIDENCE_INSUFFICIENT，绑定证据变化或过期会触发 SPEC_STALE |
 | `forge_knowledge` | 知识库操作 | append/get/list/search/retrieve/revisions；append-only、同 kind supersedes 生成 revision、关系遍历、可选向量 Provider 降级 |
 | `forge_ui` | 离线仪表盘 | render 返回无脚本、CSP 限制、动态内容转义的只读 HTML；不写文件、不启动服务 |
-| `forge_rea` | REA 能力矩阵与受控分析 | capabilities 列出 12 域与提供器；analyze 经策略与宿主 reaAuthorizer；提供器能力无健康实现时 fail-closed |
+| `forge_rea` | REA 能力矩阵与受控分析 | capabilities 列出 12 域与当前 Agent 内的提供器健康；analyze 经策略/默认只读授权/宿主 reaAuthorizer；已安装 dsh-rea-workbench 时自动接入 `mcp__rea__*` 工具，按能力域映射并可用 input.tool 选择；写/系统工具需宿主授权与工作台门禁 |
 
 - 插件加载只初始化服务和注册工具，不打开数据库、不自动执行用户任务；数据库在第一次工作流调用时惰性打开。
 - 默认数据库：`$DSH_HOME/forge/forge.db`（可用 `DSH_FORGE_DB` 或 `apply(ctx, { dbPath })` 覆盖；`:memory:` 用于测试）。
@@ -77,4 +77,6 @@ try {
 
 `dsh-forge/workspace` 提供 `ProjectWorkspace`：项目目录布局（original/capture/evidence/analysis/specifications/build/checks/checkpoints/agents/reports）、`project.json`、越界/符号链接拒绝、`original/` 只读、临时文件+fsync+SHA-256 校验+原子改名。`ForgeService` 配置 `workspaceRoot` 时在 `forge_plan` 初始化对应项目目录；未配置时保持原有数据库行为。该模块是应用层文件边界，不替代 OS 隔离。
 
-产物存储（v1.6.0）：`ForgeService` 默认启用外置 `artifactDirectory`（`<workspaceRoot>/artifacts`，否则 `<db 目录>/forge-data/artifacts`），`ForgeStore` 在 `artifact_files` 记录绝对路径、大小，`artifacts.content` 留空；读取时重新计算并校验 SHA-256，文件缺失/篡改直接报错。直接 `new ForgeStore(dbPath)` 且未传 `artifactDirectory` 时保持 BLOB 兼容；这是显式兼容策略，不是外置默认路径。`service.resources()` 返回进程内调度/写锁快照。
+产物存储（v1.6.0 起）：`ForgeService` 默认启用外置 `artifactDirectory`（`<workspaceRoot>/artifacts`，否则 `<db 目录>/forge-data/artifacts`），`ForgeStore` 在 `artifact_files` 记录绝对路径、大小，`artifacts.content` 留空；读取时重新计算并校验 SHA-256，文件缺失/篡改直接报错。直接 `new ForgeStore(dbPath)` 且未传 `artifactDirectory` 时保持 BLOB 兼容；这是显式兼容策略，不是外置默认路径。`service.resources()` 返回进程内调度/写锁快照。
+
+v1.6.1：`apply()` 在存在 DSH tools 服务时默认注册 `rea-workbench` 提供器（`autoReaTools:false` 可关闭，`reaProviders`/`reaEngine` 可覆盖），每次调用解析当前 Agent 的 `mcp__rea__*` 工具；默认授权仅放行本地有界分析与只读映射，写/系统工具必须由宿主 `reaAuthorizer` 授权并经过工作台门禁。`package.json.engines.dsh` 固定为 `^0.4.1-alpha.1`。

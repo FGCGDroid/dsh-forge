@@ -1,12 +1,22 @@
 # FORGE 2.0 架构验收记录
 
-本记录对照《FORGE 2.0 — 完整架构设计与重构实施方案》（架构基线 2.0）与当前仓库 **v1.6.0**。各项以当前可运行代码和测试为依据；“已接线”不等于“外部服务已验收”。真实模型、真实 Ghidra/JADX/Frida/REA MCP 服务、目标机器 Docker 与跨进程隔离仍需在对应环境单独验收。
+本记录对照《FORGE 2.0 — 完整架构设计与重构实施方案》（架构基线 2.0）与当前仓库 **v1.6.1**（实测 DSH `0.4.1-alpha.1`，`engines.dsh: ^0.4.1-alpha.1`）。各项以当前可运行代码和测试为依据；“已接线”不等于“外部服务已验收”。真实模型、真实目标上的 Ghidra/JADX/Frida/REA MCP 结果、目标机器 Docker 与跨进程隔离仍需在对应环境单独验收。
 
-## 1. v1.6.0 收口项
+## 1. v1.6.1 修复与 v1.6.0 收口项
 
-- **REA 能力矩阵**：`ReaEngine` 暴露 12 个能力域：triage、static-analysis、function-analysis、reference-analysis、call-graph、deep-coverage、feature-trace、version-compare、runtime-analysis、protocol-analysis、license-analysis、evidence-report。6 个有本地有界实现（triage/static/version/protocol/license/evidence-report）；6 个提供器能力（Function Analysis、Xrefs/Callers/Callees、Call Graph、Deep Coverage、Feature Trace、Runtime Analysis）不伪造本地实现，未注册健康提供器时明确失败。
-  - `forge_rea action=capabilities` 返回本地/提供器路由与当前提供器列表；`action=analyze` 先过策略（本地 `rea.analyze`，外部 `rea.provider.analyze`），再经宿主 `reaAuthorizer`，最后带超时/取消/健康检查路由。
-  - `apply(ctx, { reaProviders, reaAuthorizer, reaEngine, reaTimeoutMs })` 可注入提供器；`AnalysisProviders` 支持注册、注销、描述与异步健康检查。`createDshReaProvider` 可把宿主 DSH 作用域内 `mcp__rea__*` 工具注册为提供器。
+### v1.6.1 修复（DSH 兼容与 REA 提供器）
+
+- **DSH 版本门禁**：`package.json.engines` 声明 `"dsh": "^0.4.1-alpha.1"` 与 `"node": ">=22.13.0"`；超出已验证范围的 DSH 会被宿主以 `incompatible-version` 拒绝。当前桌面 DSH 0.4.1-alpha.1 实际加载 v1.6.1 并可通过插件冒烟。
+- **自动 REA 提供器**：`apply()` 在存在 DSH tools 服务时自动注册 `rea-workbench` 提供器（`autoReaTools:false` 可关闭；`reaProviders` / `reaEngine` 可覆盖），按调用 Agent 作用域发现当前已安装 `dsh-rea-workbench` 的 `mcp__rea__*` 工具，覆盖六个提供器能力域。
+- **能力级健康与工具选择**：`ReaEngine.capabilitiesWithHealth(context)` 根据实际可见工具计算每域 `available` 与 `provider_health`；`forge_rea input` 支持 `{tool,args}` / `input.tool`，在能力允许集合内选择具体工具。单个能力缺少工具不再把整个提供器误判为不可用。
+- **默认只读授权边界**：自动接入时，默认授权放行本地有界分析与只读映射；写/系统工具（如 `observe_native_calls`、`instrument_with_frida`）需要宿主 `reaAuthorizer` 并受工作台门禁/创造模式授权。未授权返回 `REA_AUTHORIZATION_REQUIRED`。
+- **验证**：真实 DSH 0.4.1-alpha.1 插件冒烟通过自动发现、能力矩阵健康、`forge_rea analyze function-analysis` 经真实 DSH ToolsService 路由 MCP 工具的验证；新增 apply 自动接入、动态 Agent、默认授权、engines 清单回归。
+
+### v1.6.0 收口项
+
+- **REA 能力矩阵**：`ReaEngine` 暴露 12 个能力域：triage、static-analysis、function-analysis、reference-analysis、call-graph、deep-coverage、feature-trace、version-compare、runtime-analysis、protocol-analysis、license-analysis、evidence-report。6 个有本地有界实现（triage/static/version/protocol/license/evidence-report）；6 个提供器能力（Function Analysis、Xrefs/Callers/Callees、Call Graph、Deep Coverage、Feature Trace、Runtime Analysis）不伪造本地实现，v1.6.1 起在已安装 dsh-rea-workbench 时自动由当前 Agent 的 REA MCP 工具执行，未注册/不可见时明确失败。
+  - `forge_rea action=capabilities` 返回本地/提供器路由、当前 Agent 能力级健康与可用工具；`action=analyze` 先过策略（本地 `rea.analyze`，外部 `rea.provider.analyze`），再经默认只读授权/宿主 `reaAuthorizer`，最后带超时/取消/健康检查路由。`autoReaTools:false` 可关闭自动提供器。
+  - `apply(ctx, { reaProviders, reaAuthorizer, reaEngine, reaTimeoutMs })` 可覆盖提供器；`AnalysisProviders` 支持注册、注销、描述与异步健康检查。`createDshReaWorkbenchProvider` 自动桥接当前 Agent 作用域内 `mcp__rea__*` 工具；`createDshReaProvider` 支持 `allowedTools` 与 `agentFor(context)`。
 - **Knowledge 与 UI**：SQLite schema 升至 **v7**，新增 `knowledge` 表与 `knowledge_search` FTS5 索引；`KnowledgeBase` 支持 append-only、去重、同 kind `supersedes` revision、按项目/类型/标签查询、关系遍历与分层 retrieve（精确→标题→来源引用→标签→全文→关系图→可选向量 Provider）。向量 Provider 未配置时明确降级，不内置 embedding 服务。
   - `forge_knowledge` 提供 append/get/list/search/retrieve/revisions；`forge_ui action=render` 返回自包含、无脚本、CSP 限制的离线只读 HTML 仪表盘，展示工作流/任务、证据、知识、失败/风险与架构视图，所有动态值转义。
 - **Craft 自动构建接线**：`forge_plan` 可携带 `craft: { mode, rules, requirements, plan, specText }`，持久化到计划 artifact；`forge_run` 为配置了 `workspaceRoot` 的 Craft 计划初始化 `ProjectWorkspace` 并创建 `BuildWorkspace(build, capture)`，并把它放入 Adapter context。
@@ -24,12 +34,12 @@
 
 ## 2. 新版方案逐节对照
 
-| 方案章节 | 当前实现（v1.6.0） | 验证与明确边界 |
+| 方案章节 | 当前实现（v1.6.1） | 验证与明确边界 |
 |---|---|---|
 | §1 产品定位 | **已对齐（受控能力）**：Craft 内置，REA 本地能力 + 提供器路由，Forge 不依赖外部 Craft 插件即可使用。 | 6 个 REA 深层能力仍必须由外部提供器实现；未验证真实 Ghidra/JADX/Frida/MCP 服务。 |
 | §2 总体架构 | **已对齐（单体核心）**：控制面/编排 Runtime/策略/引擎/共享核心分层；新增 Knowledge、UI、资源调度、写锁与统一 Artifact Contract。 | UI 是离线只读 HTML，不是独立交互式服务；资源额度/写锁是进程内，不是跨进程分布式锁或 OS 沙箱。 |
 | §3 自主 Agent 调度 | **已对齐（本地运行链）**：DAG、Runtime worker、项目额度、写锁、超时/取消/重试退避、租约恢复、DSH 原生子智能体执行；任务准备/健康/授权/执行/验证/产物契约按顺序约束。 | 没有独立 Intent Parser；模型计划/任务拆解由 DSH Agent 或确定性 Planner 提供；真实模型长任务与压力尚未验收。 |
-| §4 REA Engine | **已对齐接口，能力按来源区分**：12 域矩阵；triage/static/version/protocol/license/evidence-report 有本地实现；Function/Xrefs/Call Graph/Deep Coverage/Feature Trace/Runtime 由提供器路由并 fail-closed。 | 提供器能力未注册时 `REA_PROVIDER_REQUIRED`；提供器不健康时 `REA_PROVIDER_UNAVAILABLE`；没有本地完整反编译/动态分析实现。 |
+| §4 REA Engine | **已对齐接口，能力按来源区分**：12 域矩阵；triage/static/version/protocol/license/evidence-report 有本地实现；Function/Xrefs/Call Graph/Deep Coverage/Feature Trace/Runtime 自动接入当前已安装 dsh-rea-workbench 的 MCP 工具（按当前 Agent 健康检查，可用 input.tool 选择），写/系统工具受默认授权/宿主授权与工作台门禁约束。 | 提供器能力未注册时 `REA_PROVIDER_REQUIRED`；不健康时 `REA_PROVIDER_UNAVAILABLE`；没有本地完整反编译/动态分析实现；真实目标上的外部服务结果仍需逐项验收。 |
 | §5 Craft Engine | **已对齐流水线**：需求/模式/研究/证据捕获/规格/计划/G1–G5/构建/检查/评审/交付 11 阶段；G1–G5 从盘上事实判定；`forge_plan.craft` 驱动自动构建合同与独立 BuildWorkspace。 | 真实代码构建与测试仍由宿主工具/Adapter 权限执行；该接口不提供 OS 隔离，也不替代实际工具验收。 |
 | §6 Hybrid | **已对齐结构化合同**：Hybrid DAG、证据绑定/过期重规划、独立验证、跨引擎 Artifact Contract 贯穿任务输出、Craft 构建合同与 REA/外部 Adapter。 | Contract 只表达并校验结构/哈希/绑定，不证明外部工具结果真实或充分；独立验证与证据审计仍需宿主执行。 |
 | §7 统一数据模型 | **已对齐核心实体**：Project/Task/Run/Evidence/Artifact/Report、Knowledge 实体、Approval 持久化、项目工作区、SQLite v7。 | `CONFIRMED` 仍通过 `verified/trustLevel` 表达，核心四状态未改变；Specification/AgentRun 仍为引用/任务字段而非独立表；Knowledge 向量仅 Provider 接口。 |
@@ -39,12 +49,13 @@
 | §11 目标目录结构 | **基本对齐**：`src/engines/{rea,craft}`、`src/evidence`、`src/security`、`src/reports`、`src/cli`、`src/storage`、`src/knowledge`、`src/ui` 均存在。 | 无独立 `src/orchestrator` 目录，编排位于 `src/orchestration`；CLI 未新增全部内部引擎子命令，内置能力通过工具与库导出使用。 |
 | §12 技术选型 | **对齐基础选型**：JavaScript/Node、SQLite、FTS5、Node Test Runner、事件审计、Provider 化检索。 | 向量 Provider 无内置 embedding 服务；未使用 Rust，无性能压测结论。 |
 | §13 重构路线 | **已完成本地可验证路线**：P0/P1/P2、Craft 迁移、REA 能力接口、Hybrid Artifact Contract、Knowledge/UI、资源锁、产物外置均落地。 | 外部真实服务/模型/部署验收不在本地代码可控范围，不能标为已完成。 |
-| §14 测试验收 | **本地全量 427/427**；新增 Knowledge/UI、REA 矩阵、Schema 执行面、Artifact Contract、资源额度/写锁、L0–L5 回归；发布前需重新跑真实 DSH 冒烟、secret-scan 与 CI。 | 未验证真实模型长任务、真实 REA 外部服务、目标机器 Docker、跨进程锁与长期并发稳定性。 |
-| §15 最终架构决策 | **方向一致**：单体核心 + 多 Agent 执行 + REA/Craft 双引擎 + 统一证据/知识/安全/Artifact Contract 底座。 | 这是 v1.6.0 的代码交付与验收范围；外部环境验收仍需执行并另行记录。 |
+| §14 测试验收 | **本地全量 431/431**；新增自动 REA 接入/能力级健康/默认授权、engines.dsh 清单回归；真实 DSH 0.4.1-alpha.1 插件冒烟已通过；发布前需重新跑全量 check、secret-scan 与 CI。 | 未验证真实模型长任务、真实目标上的外部服务结果、目标机器 Docker、跨进程锁与长期并发稳定性。 |
+| §15 最终架构决策 | **方向一致**：单体核心 + 多 Agent 执行 + REA/Craft 双引擎 + 统一证据/知识/安全/Artifact Contract 底座。 | 这是 v1.6.1 的代码交付与验收范围；外部环境验收仍需执行并另行记录。 |
 
 ## 3. 仍需外部环境验收
 
-1. 用真实 Ghidra/JADX/Frida/REA MCP 服务注册 `reaProviders`，逐项验证 Function Analysis、Xrefs/Callers/Callees、Call Graph、Deep Coverage、Feature Trace、Runtime Analysis 的真实结果、健康与取消语义。
+1. 在当前 DSH 的 REA MCP 服务上打开真实目标，逐项验证 Function Analysis、Xrefs/Callers/Callees、Call Graph、Deep Coverage、Feature Trace、Runtime Analysis 的真实结果、写/系统工具授权与取消语义；本地自动接入已用真实 DSH ToolsService 的 MCP fixture 验证路由。
+   - 当前桌面 DSH `0.4.1-alpha.1` 热重载 v1.6.1 后，`forge_rea capabilities` 六域均为 `available=true`；`runtime-analysis` → `list_frida_devices` 已实际到达 REA MCP，因本机 `frida` 包缺失返回 `capability_unavailable`，说明提供器路由和错误传播生效，但 Frida 运行时结果仍需安装依赖后在真实目标上验收。
 2. 用真实模型路由运行较长的 REA/Craft/Hybrid 工作流，验证子智能体隔离预设、产物契约、独立验证和成本/时间上限；本地测试使用固定 DSH Agent 与模拟模型响应。
 3. 在目标机器执行容器隔离构建、真实 Docker 镜像摘要、清理与产物导出验收；本地 CI 仅证明已有容器作业通过。
 4. 如需要跨进程工作区互斥，应在宿主层增加文件/数据库分布式锁；当前 `ResourceScheduler`/`WorkspaceWriteLocks` 明确为进程内额度与串行机制。
@@ -59,4 +70,4 @@ node tests/real-dsh/plugin-smoke.mjs
 node scripts/secret-scan.mjs
 ```
 
-运行 `npm run check` 当前 **427/427** 通过。真实 DSH 测试需要先安装 `tests/real-dsh` 的固定依赖；容器测试见 [隔离构建](CONTAINER_BUILD.md)。明确保留的边界：不是 OS 沙箱；未实现完整事件重放/历史 checkpoint 回滚；未默认注册容器 Adapter；外部提供器、真实模型、目标机器 Docker 与跨进程锁需单独完成。
+运行 `npm run check` 当前 **431/431** 通过。真实 DSH 测试需要先安装 `tests/real-dsh` 的固定依赖；容器测试见 [隔离构建](CONTAINER_BUILD.md)。明确保留的边界：不是 OS 沙箱；未实现完整事件重放/历史 checkpoint 回滚；未默认注册容器 Adapter；真实目标上的外部服务结果、真实模型、目标机器 Docker 与跨进程锁需单独完成。

@@ -195,6 +195,10 @@ test('ReaEngine capability matrix routes local analysis and provider-only capabi
     assert.equal(providerResult.source, 'provider')
     assert.equal(providerResult.providerId, 'mock-rea')
     assert.equal(providerResult.complete, false)
+    const healthyMatrix = await engine.capabilitiesWithHealth({ agent: { id: 'matrix-agent' } })
+    assert.equal(healthyMatrix.find((entry) => entry.id === 'function-analysis').available, true)
+    assert.equal(healthyMatrix.find((entry) => entry.id === 'function-analysis').provider_health[0].id, 'mock-rea')
+    assert.equal(healthyMatrix.find((entry) => entry.id === 'runtime-analysis').available, false)
     await assert.rejects(() => engine.analyze('runtime-analysis', {}, { authorize }),
       (error) => error.code === 'REA_PROVIDER_REQUIRED')
     await assert.rejects(() => engine.analyze('triage', { path }, { authorize: async () => false }),
@@ -202,6 +206,9 @@ test('ReaEngine capability matrix routes local analysis and provider-only capabi
     health = false
     await assert.rejects(() => engine.analyze('call-graph', {}, { authorize }),
       (error) => error.code === 'REA_PROVIDER_UNAVAILABLE')
+    const unhealthyMatrix = await engine.capabilitiesWithHealth({ agent: { id: 'matrix-agent' } })
+    assert.equal(unhealthyMatrix.find((entry) => entry.id === 'function-analysis').available, false)
+    assert.equal(unhealthyMatrix.find((entry) => entry.id === 'triage').available, true)
     const tool = reaToolDefinition(new ReaEngine({ providers }))
     const listed = await tool.execute({ action: 'capabilities' })
     assert.equal(listed.ok, true)

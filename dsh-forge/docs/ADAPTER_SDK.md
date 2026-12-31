@@ -73,7 +73,7 @@ registry.advance('jadx', 'execute')      // 失败：跳步
 - 输入校验在 authorize/execute 前，输出校验在 verify 前；Schema 或钩子失败即拒绝，不自动重试。
 - 支持的关键字：`type / enum / const / oneOf / anyOf / pattern / minLength / maxLength / minimum / maximum / exclusiveMinimum / exclusiveMaximum / minItems / maxItems / items / required / properties / additionalProperties`（对象或 false）。未支持关键字被忽略，不等同完整 JSON Schema draft。
 - `ToolExecutor` 的 operation 同样支持 `inputSchema/outputSchema` 或旧的 `validateInput/validateOutput`（至少提供其中一种），并保持健康、授权、并发槽位与审计。
-- `createDshReaProvider` 的 operations 使用相同约定；`forge_rea` 的外部提供器通过 `AnalysisProviders` 注册，并另需宿主 `reaAuthorizer`。
+- `createDshReaProvider` 的 operations 使用相同约定，支持 `allowedTools` 限制一个能力可选择的 MCP 工具、`prepareInput` 预处理参数，以及固定 `agent` 或按调用解析的 `agentFor(context)`。`createDshReaWorkbenchProvider` 是内置六能力映射；当前 DSH 已安装 `dsh-rea-workbench` 时 `apply()` 自动注册它（`autoReaTools:false` 可关闭），默认 `reaAuthorizer` 只放行本地分析与只读工具，写/系统工具需宿主授权并遵守工作台门禁。
 - Runtime 的 `ResourceScheduler` 与 `WorkspaceWriteLocks` 控制并发额度与写阶段串行，均为进程内；不替代 OS/容器隔离或跨进程锁。
 
 ## 4. 硬性要求（缺一条就不接受）

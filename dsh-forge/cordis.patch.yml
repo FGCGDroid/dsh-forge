@@ -86,7 +86,7 @@
                 - `forge_run`：启动统一 Runtime，只执行该计划的任务；默认由当前 DSH 会话下的托管子智能体执行（沿用当前预设、工具与模型，不启动外部应用）。宿主按 `role` 通过 `dshForge.registerAdapter()` 注册的外部 Adapter 会优先；立即返回 `running`，随后用 `forge_status` 查询真实状态。没有可用执行器时任务会失败，不要声称已执行。
                 - `forge_status`：按 `workflowId` / `planId` 读取持久化任务状态；`forge_cancel` 只发出取消请求（返回 `cancel_requested`、`terminated:false`），实际状态以 `forge_status` 为准；`forge_report` 只汇总编排状态，不替代独立验证。
                 - `forge_plan` 可选 `craft` 上下文时，构建/检查/评审/交付前自动准备并绑定 Craft 合同；授权只能来自宿主，不得写进计划。
-                - `forge_knowledge`：项目知识项 append-only 与 revision；`forge_ui`：无脚本离线只读仪表盘；`forge_rea`：`capabilities` 查 12 域矩阵，`analyze` 对提供器能力必须先有宿主授权，未注册健康提供器时明确失败。
+                - `forge_knowledge`：项目知识项 append-only 与 revision；`forge_ui`：无脚本离线只读仪表盘；`forge_rea`：`capabilities` 查 12 域矩阵与当前 Agent 的提供器健康，已安装 dsh-rea-workbench 时自动接入只读 MCP 能力，写/系统工具需宿主授权与工作台门禁；`input.tool` 可在能力允许集合中选择具体 REA MCP 工具。
 
                 ## 三条不可协商
                 1. **证据优先**：结论要能追到文件/函数/行号/截图；没证据就写"未验证"。

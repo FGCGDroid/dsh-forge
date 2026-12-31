@@ -5,7 +5,7 @@
 `dsh-forge` 是 **Forge 2.0 对齐中的单体核心 + 多 Agent 执行 + 内置 Craft 引擎 + REA 本地能力 + 统一编排与共享证据/安全底座**。
 
 - **内置 Craft 引擎**：需求/规格/计划/编辑/测试/评审/证据/模式/G1–G5/检查点/任务/流水线，作为 `forge_craft_*` 工具默认可用，不要求安装外部 Craft 插件。
-- **REA 能力矩阵**：12 个能力域；triage、static、版本比较、许可证声明、HAR 摘要与 evidence-report 为本地有界实现，Function Analysis、Xrefs/Callers/Callees、Call Graph、Deep Coverage、Feature Trace、Runtime Analysis 通过 `forge_rea` 的提供器路由访问（未注册时明确失败）。
+- **REA 能力矩阵**：12 个能力域；triage、static、版本比较、许可证声明、HAR 摘要与 evidence-report 为本地有界实现，Function Analysis、Xrefs/Callers/Callees、Call Graph、Deep Coverage、Feature Trace、Runtime Analysis 自动接入当前已安装 `dsh-rea-workbench` 的 `mcp__rea__*` 工具（按调用 Agent 作用域与真实工具健康检查，未注册/不健康时明确失败）。
 - **统一编排**：`forge_plan / run / status / approve / cancel / report / evidence`，默认由 DSH 托管子智能体执行，SQLite 持久化并支持审批持久化、checkpoint 恢复、请求关联。
 - **可选外部产品**：`dsh-rea-workbench` / `dsh-craft-anything-mode` 仍可安装作为增强或旧入口，但不是 Forge 的硬依赖。
 - **知识与 UI**：`forge_knowledge` 操作 SQLite Knowledge/FTS5；`forge_ui` 渲染无脚本离线只读 HTML 仪表盘。
@@ -80,7 +80,7 @@ pnpm add link:<本目录绝对路径>
 { "action": "analyze", "capability": "triage", "input": { "path": "sample.bin" } }
 ```
 
-提供器能力必须在 `apply(ctx, { reaProviders: [...], reaAuthorizer })` 或 `reaEngine` 中由宿主注册并逐次授权。调用 `forge_rea` 的提供器能力但无授权回调时返回 `REA_AUTHORIZATION_REQUIRED`；无健康提供器时不伪造分析。
+当前 DSH 已安装并启用 `dsh-rea-workbench` 时，`apply()` 自动注册 `rea-workbench` 提供器，无需手写 `reaProviders`。调用者可传 `input: { tool: "analyze_function", args: { ... } }` 或 `input.tool` 选择该能力允许的具体 MCP 工具；默认授权只放行本地模块与只读映射工具，写/系统工具（如 `observe_native_calls`）必须提供宿主 `reaAuthorizer` 并遵守工作台门禁/创造模式授权。`autoReaTools: false` 可关闭自动接入；自定义 `reaProviders` / `reaEngine` 仍可用。没有健康工具时不伪造分析，未授权返回 `REA_AUTHORIZATION_REQUIRED`。
 
 ## 4. 常见问题
 
@@ -97,7 +97,7 @@ pnpm add link:<本目录绝对路径>
 不能。传了会直接报错。
 
 **Q：外部适配器能跑吗？**
-插件不内置 Ghidra/JADX/Frida/Playwright 等外部应用适配器；编排默认使用 DSH 原生托管子智能体，也可由宿主注册外部 Adapter。`forge_rea` 可通过 `reaProviders` 接入提供器（包括 `createDshReaProvider`），但真实外部服务仍需单独验收。外部清单登记 ≠ 可用。
+插件不内置 Ghidra/JADX/Frida/Playwright 等外部应用适配器；编排默认使用 DSH 原生托管子智能体，也可由宿主注册外部 Adapter。`forge_rea` 会自动接入当前已安装的 `dsh-rea-workbench` MCP 工具，也可通过 `reaProviders` / `reaEngine` 自定义；真实外部服务仍需单独验收。外部清单登记 ≠ 可用。
 
 **Q：它隔离我的样本吗？**
 不是 OS 沙箱。净室模式、路径门禁、`original/` 只读和容器适配器提供应用层/运行时边界，但绕过插件直接使用宿主文件/网络工具不在本层控制范围；真正隔离由宿主、OS、独立工作区或容器提供（见 `SECURITY_POLICY.md`、`CONTAINER_BUILD.md`）。
@@ -115,4 +115,4 @@ node src/cli/index.mjs adapter list      # 适配器状态
 
 ## 6. 限制
 
-不是沙箱；资源额度/写锁是进程内而非跨进程；6 个 REA 深层能力仍需外部提供器；UI 是离线只读 HTML；JSON Schema 为受支持子集；向量检索需宿主提供 embedding Provider。旧 `forge` 契约工具使用进程内状态，编排工作流工具使用 SQLite 持久化。完整逐节边界见 `docs/FORGE_2_ACCEPTANCE.md`。
+不是沙箱；资源额度/写锁是进程内而非跨进程；6 个 REA 深层能力由当前安装的 REA MCP 提供器执行，写/系统操作受宿主授权与工作台门禁约束；UI 是离线只读 HTML；JSON Schema 为受支持子集；向量检索需宿主提供 embedding Provider。旧 `forge` 契约工具使用进程内状态，编排工作流工具使用 SQLite 持久化。DSH 版本由 `engines.dsh: ^0.4.1-alpha.1` 约束。完整逐节边界见 `docs/FORGE_2_ACCEPTANCE.md`。

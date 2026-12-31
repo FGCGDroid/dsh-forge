@@ -142,3 +142,44 @@ test('describe() 与实际注册的能力一致', () => {
   assert.match(info.note, /不内置或自动启动外部应用/)
   assert.deepEqual(info.tools, [TOOL_NAME, ...ORCHESTRATION_TOOL_NAMES, ...AUX_TOOL_NAMES])
 })
+
+test('apply() 自动发现当前 Agent 的 REA MCP 工具并让 forge_rea 真正走提供器', async () => {
+  const { ctx, calls } = fakeCtx()
+  const agent = { id: 'rea-auto-agent' }
+  const dispatched = []
+  ctx.tools.get = (name, scope) => scope === agent && name === 'mcp__rea__analyze_function'
+    ? { name } : undefined
+  ctx.tools.execute = async ({ agent: scope, calls: batch }) => {
+    assert.equal(scope, agent)
+    const call = batch[0]
+    dispatched.push(call)
+    return { results: [{ callId: call.id, result: {
+      isError: false, value: { procedure: JSON.parse(call.arguments).procedure },
+    } }] }
+  }
+  apply(ctx)
+  const service = calls.provided.find(([name]) => name === 'dshForge')[1]
+  assert.ok(service.reaEngine.providers.describe().some((provider) => provider.id === 'rea-workbench'))
+  assert.equal(typeof service.reaAuthorizer, 'function', 'built-in read-only authorizer must be installed')
+  const tool = calls.registered.find((item) => item.name === 'forge_rea')
+  const matrix = await tool.execute({ action: 'capabilities' }, { agent })
+  const entry = matrix.capabilities.find((item) => item.id === 'function-analysis')
+  assert.ok(entry.providers.includes('rea-workbench'))
+  assert.equal(entry.available, true, JSON.stringify(entry))
+  assert.equal(entry.provider_health[0].available, true)
+  const result = await tool.execute({
+    action: 'analyze', capability: 'function-analysis', input: { procedure: 'main' },
+  }, { agent })
+  assert.equal(result.ok, true, JSON.stringify(result))
+  assert.equal(result.source, 'provider')
+  assert.equal(result.providerId, 'rea-workbench')
+  assert.deepEqual(result.result, { procedure: 'main' })
+  assert.equal(dispatched.length, 1)
+  assert.equal(dispatched[0].name, 'mcp__rea__analyze_function')
+
+  const denied = await tool.execute({
+    action: 'analyze', capability: 'function-analysis', input: { tool: 'set_comment', text: 'x' },
+  }, { agent })
+  assert.equal(denied.ok, false)
+  assert.equal(denied.error_code, 'REA_AUTHORIZATION_REQUIRED')
+})

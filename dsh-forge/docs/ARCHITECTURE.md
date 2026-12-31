@@ -72,7 +72,8 @@ index.js ──► src/cli, src/core, src/security, src/adapters, src/reports, s
   │     └─ evidence：append/list/search/retrieve/verify/revisions/import-craft
   ├─ forge_craft_*（内置 Craft）：explore/checkpoint/run/requirements/spec/plan/edit/test/review/evidence/mode/gate/task
   ├─ forge_knowledge / forge_ui ──► KnowledgeBase / 离线 HTML 仪表盘
-  ├─ forge_rea ──► 策略 → 宿主 reaAuthorizer → ReaEngine 本地/提供器路由（健康、超时、取消）
+  ├─ forge_rea ──► 策略 → 宿主 reaAuthorizer/默认只读授权 → ReaEngine 本地/提供器路由（按当前 Agent 健康、超时、取消）
+  │                  └─ 自动发现已安装 dsh-rea-workbench 的 mcp__rea__* 工具，能力域映射 + input.tool 选择
   │
   ├─ forge action=policy  ──► 决策（ALLOW / DENY / REQUIRE_APPROVAL）；模型面拒绝签发审批
   ├─ forge action=task    ──► 状态机（15 状态）→ 追加带 envelope 的事件审计
@@ -103,6 +104,7 @@ preset forge（order 30）
 ## 5. 部署视图
 
 - 一个 bundle，一个 patch 文件，插入主预设、只读预设与 Host 插件行。
+- DSH 兼容范围由 `engines.dsh: ^0.4.1-alpha.1` 约束（v1.6.1 已在桌面 DSH 0.4.1-alpha.1 实测加载）；不在范围内的宿主会拒绝加载并返回 `incompatible-version`。
 - Forge 内置 Craft 引擎工具默认注册；外部产品包是可选增强，缺任一个预设仍可挂载。
 - 无后台进程、无端口监听、无定时任务。
 - 编排工作流默认持久化到 `$DSH_HOME/forge/forge.db`（schema v7：approvals、knowledge/FTS5、artifact_files）；数据库在首个工作流工具调用时惰性打开，卸载时等待活动执行落盘后关闭。ForgeService 默认把产物内容写到独立 artifacts 目录，数据库只保留引用；直接构造 ForgeStore 且未传 artifactDirectory 时保留 BLOB 兼容。
@@ -111,4 +113,5 @@ preset forge（order 30）
 - 可观测关联：工具入口为每次调用生成请求关联 ID；`forge_plan` 把工作流 `correlationId` 持久化到计划、任务状态与 `workflow.created`，Runtime execution 同时携带工作流关联与本次调用的 `requestCorrelationId`；artifact、evidence、checkpoint 事件从任务/工作流上下文回溯该 ID，报告输出同一 ID。存在输入绑定的任务输出封装为 `forge.task.output`，`inputs` 固定证据绑定摘要/证据 id、规格引用、计划 revision 与构建合同哈希，`artifact_contract` 给出生产器、输入、输出/产物哈希、验证、Craft 合同与可复核 digest；完成状态和 `task.finished` 记录 `artifactContractDigest`。
 - 证据检索按精确字段 → 标签 → 全文 → 关系图 → 可选向量 Provider 分层；向量未配置时明确降级，不是运行依赖。
 - 策略动作带显式 L0–L5 `risk_level`，`decide({maxRiskLevel})` 可施加等级上限；审批绑定动作、参数与一次性 nonce，持久化在 SQLite approvals。
+- DSH 兼容范围由 `package.json.engines.dsh` 固定（本版 `^0.4.1-alpha.1`）；内置 `rea-workbench` 提供器按调用 Agent 解析 MCP 工具，默认只读授权，写/系统工具需要宿主 `reaAuthorizer` 与工作台门禁。`autoReaTools:false` 或自定义 `reaProviders`/`reaEngine` 可覆盖。
 - 安全边界：策略/审批/只读预设/路径门禁是应用层决策，不是通用沙箱；真正隔离由宿主、OS、容器或独立工作区提供。

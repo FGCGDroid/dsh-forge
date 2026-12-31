@@ -10,7 +10,7 @@
  * ToolsService pipeline, and uses a local adapter plus a host approval stub.
  */
 import assert from 'node:assert/strict'
-import { existsSync, mkdtempSync, rmSync } from 'node:fs'
+import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 
@@ -51,9 +51,12 @@ try {
   const service = root.get('dshForge')
   assert.ok(service, 'dshForge service registered in real Cordis')
   assert.equal(typeof service.plan, 'function')
+  const manifest = JSON.parse(readFileSync(new URL('../../package.json', import.meta.url), 'utf8'))
+  assert.equal(manifest.engines?.dsh, '^0.4.1-alpha.1', 'plugin must pin the verified DSH compatibility range')
 
   const toolNames = root.tools.getAll().map((tool) => tool.name)
-  for (const name of ['forge', 'forge_plan', 'forge_run', 'forge_status', 'forge_approve', 'forge_cancel', 'forge_report']) {
+  for (const name of ['forge', 'forge_plan', 'forge_run', 'forge_status', 'forge_approve', 'forge_cancel',
+    'forge_report', 'forge_knowledge', 'forge_ui', 'forge_rea', 'forge_craft_gate']) {
     assert.ok(toolNames.includes(name), `missing tool ${name}: ${toolNames.join(',')}`)
   }
   assert.equal(existsSync(dbPath), false, 'loading the plugin must not open the database')
@@ -90,6 +93,35 @@ try {
     const text = result?.content?.map((part) => part.text).filter((part) => typeof part === 'string').join('')
     return text ? JSON.parse(text) : undefined
   }
+
+  root.tools.register({
+    name: 'mcp__rea__analyze_function', description: 'Local REA MCP compatibility fixture',
+    parameters: { type: 'object', properties: { procedure: { type: 'string' } } },
+    output: {
+      schema: { type: 'object', properties: {
+        tool: { type: 'string' }, procedure: { type: 'string' },
+      }, required: ['tool', 'procedure'] },
+      render: () => [],
+    },
+    async execute(args) { return { tool: 'analyze_function', procedure: args.procedure } },
+  })
+  const reaMatrixResult = await dispatch('forge_rea', { action: 'capabilities' })
+  assert.equal(reaMatrixResult.isError, false, JSON.stringify(reaMatrixResult))
+  const reaMatrix = resultValue(reaMatrixResult)
+  assert.equal(reaMatrix.ok, true, JSON.stringify(reaMatrix))
+  const functionEntry = reaMatrix.capabilities.find((entry) => entry.id === 'function-analysis')
+  assert.ok(functionEntry.providers.includes('rea-workbench'), JSON.stringify(functionEntry))
+  assert.equal(functionEntry.available, true, JSON.stringify(functionEntry))
+  assert.equal(functionEntry.provider_health[0].available, true)
+  const reaAnalyzeResult = await dispatch('forge_rea', {
+    action: 'analyze', capability: 'function-analysis', input: { procedure: 'main' },
+  })
+  assert.equal(reaAnalyzeResult.isError, false, JSON.stringify(reaAnalyzeResult))
+  const reaAnalyze = resultValue(reaAnalyzeResult)
+  assert.equal(reaAnalyze.ok, true, JSON.stringify(reaAnalyze))
+  assert.equal(reaAnalyze.source, 'provider')
+  assert.equal(reaAnalyze.providerId, 'rea-workbench')
+  assert.deepEqual(reaAnalyze.result, { tool: 'analyze_function', procedure: 'main' })
 
   const legacy = await dispatch('forge', { action: 'schema' })
   assert.equal(legacy.isError, false, JSON.stringify(legacy))

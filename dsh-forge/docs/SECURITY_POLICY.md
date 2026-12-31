@@ -24,7 +24,7 @@
 | L1 | 可审计追加 | task.transition、evidence.record、knowledge.record |
 | L2 | 受控本地写入 | project.init、workflow.plan/cancel、rea.analyze（有界本地静态分析） |
 | L3 | 本地执行 | workflow.run（实际外部执行仍需要 adapter.execute 审批） |
-| L4 | 外部系统/安全敏感 | adapter.execute、workflow.approve、rea.provider.analyze（另有宿主 reaAuthorizer） |
+| L4 | 外部系统/安全敏感 | adapter.execute、workflow.approve、rea.provider.analyze（默认只读授权或宿主 reaAuthorizer；写/系统工具另有工作台门禁） |
 | L5 | 破坏性/不可逆 | 当前无默认登记动作；未登记动作默认拒绝 |
 
 `decide({ maxRiskLevel: 'L2' })` 可拒绝高于上限的动作；等级不是审批替身，仍需按动作的 `requiresApproval` 与宿主权限执行。
@@ -89,7 +89,7 @@
 7. **Craft 证据导入**：`forge_evidence import-craft` 只允许 `ForgeService` 配置的 `importRoots`（默认当前工作目录）内的 `root`；越界返回 `IMPORT_ROOT_DENIED`。
 8. **Craft 双模式与 G1–G5**：`craft_mode` 锁定 `clean-room` / `deep`；深层模式必须有 `authorize:true` 与理由并记录审计。`craft_edit` 与 `craft_spec write` 会检查模式、策略、工程边界与只读目标目录。`craft_gate` 只读评估 G1–G5，缺失/损坏/无法判定不会算通过；`craft_run` 收敛阶段在门禁未通过时为 blocked。这些检查仍不能阻止绕过插件直接使用宿主文件工具。
 9. **项目工作区与产物**：`ProjectWorkspace` 拒绝 `../`、绝对路径、符号链接、`original/` 写入与受保护元数据写入；`ForgeService` 仅在配置 `workspaceRoot` 时初始化项目目录。产物默认外置到受宿主保护的 artifacts 目录，DB 只存引用，读取时校验 SHA-256；这不替代签名或可信时间戳。
-10. **REA 提供器与 JSON Schema**：提供器能力必须由宿主注入并通过逐次 `reaAuthorizer`，未注入时不授权；本地有界分析只读取文件/清单/HAR 并受超时限制，不执行样本。JSON Schema 是子集校验器，不能防御恶意 pattern 或提供完整标准语义；不得把外部服务结果当作已独立验证。
+10. **REA 提供器与 JSON Schema**：v1.6.1 自动接入已安装 `dsh-rea-workbench` 的 MCP 工具时，默认授权只允许本地有界分析与只读工具；写/系统工具（如 `observe_native_calls`、`instrument_with_frida`）默认拒绝，需宿主提供 `reaAuthorizer`，同时仍受 `dsh-rea-workbench` 自身 guard/创造模式门禁约束。`autoReaTools:false` 可完全关闭自动接入。本地有界分析只读取文件/清单/HAR 并受超时限制，不执行样本。JSON Schema 是子集校验器，不能防御恶意 pattern 或提供完整标准语义；不得把外部服务结果当作已独立验证。
 
 ## 8. 违规处理
 

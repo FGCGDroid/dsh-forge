@@ -99,14 +99,61 @@ export class ReaEngine {
     }))
   }
 
+  /**
+   * Capability matrix plus live provider health for the calling DSH context.
+   * Providers that cannot see their mapped tools in this Agent scope are
+   * reported unavailable instead of being advertised as ready.
+   */
+  async capabilitiesWithHealth(context = null) {
+    const matrix = this.capabilities()
+    if (!this.providers || typeof this.providers.healthCheck !== 'function') return matrix
+    const descriptors = typeof this.providers.describe === 'function' ? this.providers.describe() : []
+    const health = new Map()
+    for (const descriptor of descriptors) {
+      try { health.set(descriptor.id, await this.providers.healthCheck(descriptor.id, { context })) }
+      catch (error) {
+        health.set(descriptor.id, {
+          available: false,
+          reason: error instanceof Error ? error.message : String(error),
+        })
+      }
+    }
+    return matrix.map((entry) => {
+      const providerHealth = entry.providers.map((id) => {
+        const verdict = health.get(id)
+        const detail = Array.isArray(verdict?.details)
+          ? verdict.details.find((item) => item?.capability === entry.id)
+          : null
+        return {
+          id,
+          available: detail !== null && detail !== undefined
+            ? detail.available === true
+            : verdict?.available === true,
+          ...(Array.isArray(detail?.tools) ? { tools: detail.tools } : {}),
+          ...(detail === null || detail === undefined
+            ? (verdict?.reason ? { reason: verdict.reason } : {}) : {}),
+        }
+      })
+      return {
+        ...entry,
+        provider_health: providerHealth,
+        available: entry.local || providerHealth.some((item) => item.available === true),
+      }
+    })
+  }
+
   async analyze(capability, input, {
-    authorize, signal, timeoutMs = this.defaultTimeoutMs, providerId,
+    authorize, signal, timeoutMs = this.defaultTimeoutMs, providerId, context = null,
   } = {}) {
     if (!ALL.has(capability)) throw new Error(`Unknown REA capability: ${String(capability)}`)
     if (typeof authorize !== 'function') throw new Error('REA analysis authorization required')
     if (!Number.isSafeInteger(timeoutMs) || timeoutMs < 1 || timeoutMs > 3600000) throw new Error('Invalid REA timeout')
     if (signal?.aborted) throw new Error('REA analysis aborted')
-    if (await authorize({ capability, input }) !== true) throw new Error('REA analysis authorization required')
+    if (await authorize({ capability, input }) !== true) {
+      const error = new Error('REA analysis authorization required')
+      error.code = 'REA_AUTHORIZATION_REQUIRED'
+      throw error
+    }
 
     const useLocal = providerId === undefined && LOCAL.has(capability)
     if (useLocal) {
@@ -147,8 +194,14 @@ export class ReaEngine {
     }
     const selected = providerId ?? candidates[0].id
     if (typeof provider.healthCheck === 'function') {
-      const health = await provider.healthCheck(selected)
-      if (health?.available !== true) {
+      const health = await provider.healthCheck(selected, { context })
+      const capabilityHealth = Array.isArray(health?.details)
+        ? health.details.find((item) => item?.capability === capability)
+        : null
+      const available = capabilityHealth !== null && capabilityHealth !== undefined
+        ? capabilityHealth.available === true
+        : health?.available === true
+      if (!available) {
         const error = new Error(`REA provider unavailable: ${health?.reason ?? selected}`)
         error.code = 'REA_PROVIDER_UNAVAILABLE'
         throw error
@@ -157,7 +210,7 @@ export class ReaEngine {
     const result = await withTimeout((timeoutSignal) => {
       const activeSignal = signal ? AbortSignal.any([signal, timeoutSignal]) : timeoutSignal
       return provider.analyze(selected, capability, input, async () => true, {
-        signal: activeSignal, timeoutMs,
+        signal: activeSignal, timeoutMs, context,
       })
     }, { timeoutMs, label: `REA ${capability}` })
     return {

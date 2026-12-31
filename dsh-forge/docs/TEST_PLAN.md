@@ -42,14 +42,14 @@ node --test --test-isolation=none tests/security/sec.test.mjs
 node --test --test-isolation=none tests/unit/*.test.mjs
 ```
 
-## 4. 当前结果（v1.6.0 本轮实测）
+## 4. 当前结果（v1.6.1 本轮实测）
 
 | 套件 | 文件 | 数量 |
 |---|---|---|
-| 全量 `npm test` | tests/unit、tests/integration、tests/craft、tests/security | **427/427 通过** |
-| 新增专项 | knowledge / dashboard / adapter-schema / resources / ReaEngine / runtime-contract / policy L0–L5 | 已包含在全量中 |
+| 全量 `npm test` | tests/unit、tests/integration、tests/craft、tests/security | **431/431 通过** |
+| 新增专项 | knowledge / dashboard / adapter-schema / resources / ReaEngine / runtime-contract / policy L0–L5 / plugin-manifest / workbench auto provider | 已包含在全量中 |
 | Security | sec（SEC-001~010，含父级链接与审批 nonce） | 随全量通过 |
-| Real DSH | `tests/real-dsh/smoke.mjs`、`plugin-smoke.mjs` | 使用固定真实 DSH Agent + 本地模拟模型响应；本轮发布前复跑 |
+| Real DSH | `tests/real-dsh/smoke.mjs`、`plugin-smoke.mjs` | 使用固定真实 DSH Agent + 本地模拟模型响应；v1.6.1 已通过自动 REA 提供器路由验证，发布前复跑 |
 | CI | Windows/Ubuntu Node 22/24 + 真实容器隔离 | 由 GitHub Actions 发布前复跑 |
 
 > 数字以发布前最后一次 `npm test` 实时输出为准；若测试失败，**不得**把本节改成“通过”（规格 §10.3）。
