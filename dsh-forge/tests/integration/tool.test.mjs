@@ -141,7 +141,8 @@ test('未知 action 被拒', async () => {
 test('describe() 如实声明边界', () => {
   const info = describe()
   assert.equal(info.preset, 'forge')
-  assert.match(info.note, /不执行外部适配器/)
+  assert.match(info.note, /DSH 原生子智能体/)
+  assert.match(info.note, /不内置或自动启动外部应用/)
   assert.match(info.note, /不是沙箱/)
   assert.deepEqual(info.optional_products, ['dsh-rea-workbench', 'dsh-craft-anything-mode'])
 })

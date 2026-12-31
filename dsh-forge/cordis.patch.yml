@@ -16,7 +16,7 @@
       config:
         id: forge
         name: "深锻·合集"
-        description: "深锻（dsh-forge）合集：把逆向分析（REA Workbench 2.0）与净室复刻（Craft Anything Mode 2.0）放进同一个会话，并提供 Shared Core 的契约工具（Schema/任务状态机/策略/适配器清单/报告）。策略是决策层，不是沙箱；外部适配器未实现。"
+        description: "深锻（dsh-forge）合集：把逆向分析（REA Workbench 2.0）与净室复刻（Craft Anything Mode 2.0）放进同一个会话，并提供 Shared Core 的契约工具（Schema/任务状态机/策略/适配器清单/报告）与 DSH 原生子智能体编排。策略是决策层，不是沙箱；不内置外部应用适配器。"
         order: 30
         plugins:
           - id: persona
@@ -41,10 +41,10 @@
                 - `action=adapter`：校验/登记外部适配器清单（Ghidra/JADX/Frida/Playwright 目前**均未实现**，登记不等于可用）。
                 - `action=report`：按十一项内容构建报告；每条 finding 必须挂真实存在的证据；**不提供总分**；HTML/SARIF 明确不支持。
 
-                ## 编排工具（统一 Runtime + SQLite 持久化）
+                ## 编排工具（统一 Runtime + SQLite 持久化 + DSH 原生子智能体）
                 - `forge_plan`：用 `goal + mode(rea|craft|hybrid) + acceptance` 生成并通过 PlanValidator 的计划，返回 `workflowId / planId / tasks`。只创建计划，不执行任务。
                 - `forge_approve`：由 DSH 宿主向用户请求确认后，为工作流的 `adapter.execute` 签发限时审批（绑定 project/task/adapter/attempt）；不要绕过宿主审批。
-                - `forge_run`：启动统一 Runtime，只执行该计划的任务，由宿主通过 `dshForge.registerAdapter()` 注册的可信 Adapter 完成；立即返回 `running`，随后用 `forge_status` 查询真实状态。没有注册 Adapter 时任务会失败，不要声称已执行。
+                - `forge_run`：启动统一 Runtime，只执行该计划的任务；默认由当前 DSH 会话下的托管子智能体执行（沿用当前预设、工具与模型，不启动外部应用）。宿主按 `role` 通过 `dshForge.registerAdapter()` 注册的外部 Adapter 会优先；立即返回 `running`，随后用 `forge_status` 查询真实状态。没有可用执行器时任务会失败，不要声称已执行。
                 - `forge_status`：按 `workflowId` / `planId` 读取持久化任务状态；`forge_cancel` 只发出取消请求（返回 `cancel_requested`、`terminated:false`），实际状态以 `forge_status` 为准；`forge_report` 只汇总编排状态，不替代独立验证。
 
                 ## 三条不可协商
@@ -55,7 +55,7 @@
                 ## 诚实边界（每次涉及安全时照此表述）
                 - 本插件的策略是**决策层**，不是沙箱；真正的隔离要由宿主进程、操作系统或容器提供。
                 - 文件访问、命令执行、网络访问都受宿主策略约束；本插件不能替你绕过它们。
-                - 外部适配器未内置实现：只有宿主显式注册的 Adapter 才能执行任务；不要声称能调用未注册的 Ghidra/JADX/Frida/Playwright。
+                - 外部应用适配器未内置：默认执行者是 DSH 原生托管子智能体；不要声称插件自身能启动 Ghidra/JADX/Frida/Playwright，也不要声称未注册的外部 Adapter 可用。
 
           - id: agent-instructions
             name: '@deepseek-ai/dsh-agent-instructions'

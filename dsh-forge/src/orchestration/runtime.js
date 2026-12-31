@@ -24,11 +24,14 @@ export class AdapterRegistry {
     if (!adapter) throw new Error(`Unregistered adapter: ${name}`)
     return adapter
   }
+  has(name) {
+    return this.#adapters.has(name)
+  }
 }
 
 /** Run ready tasks until none remain. Adapter selection is supplied by the caller. */
 export async function runReadyTasks({ store, project, registry, selectAdapter, authorize, concurrency = 2,
-  timeoutMs = 55000, signal, taskIds, maxExecutions = 1000, maxAttempts = 1, shouldRetry }) {
+  timeoutMs = 55000, signal, taskIds, maxExecutions = 1000, maxAttempts = 1, shouldRetry, context, prepareTask }) {
   if (!Number.isInteger(concurrency) || concurrency < 1 || concurrency > 32) throw new Error('Invalid concurrency')
   if (!Number.isSafeInteger(timeoutMs) || timeoutMs < 1 || timeoutMs > 3600000) throw new Error('Invalid timeout')
   if (typeof authorize !== 'function') throw new Error('An authorization function is required')
@@ -55,15 +58,16 @@ export async function runReadyTasks({ store, project, registry, selectAdapter, a
       heartbeat.unref?.()
       let authorized = false
       try {
-        const adapterName = selectAdapter(task)
+        const adapterTask = typeof prepareTask === 'function' ? await prepareTask(task) : task
+        const adapterName = selectAdapter(adapterTask)
         const adapter = registry.get(adapterName)
         if (await authorize({ project, task, adapterName }) !== true) throw new Error('Execution denied')
         authorized = true
         if (controller.signal.aborted) throw controller.signal.reason
         const aborted = new Promise((_, reject) => controller.signal.addEventListener('abort', () => reject(controller.signal.reason), { once: true }))
         const execute = async () => {
-          const output = await adapter.execute(task, { signal: controller.signal })
-          if (await adapter.verify(output, task) !== true) throw new Error('Artifact verification failed')
+          const output = await adapter.execute(adapterTask, { signal: controller.signal, context })
+          if (await adapter.verify(output, adapterTask) !== true) throw new Error('Artifact verification failed')
           return output
         }
         const output = await Promise.race([execute(), aborted])

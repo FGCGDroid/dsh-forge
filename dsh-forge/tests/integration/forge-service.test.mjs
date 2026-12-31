@@ -7,7 +7,7 @@ import { join } from 'node:path'
 import { ORCHESTRATION_TOOL_NAMES, apply } from '../../index.js'
 import { ForgeStore } from '../../src/core/durable-store.js'
 
-function mountPlugin(config = {}) {
+function mountPlugin(config = {}, services = {}) {
   const state = {
     provided: new Map(),
     tools: new Map(),
@@ -38,7 +38,7 @@ function mountPlugin(config = {}) {
         if (index !== -1) state.listeners.splice(index, 1)
       }
     },
-    get() { return undefined },
+    get(name) { return services[name] },
     logger: { info() {} },
   }
   apply(ctx, config)
@@ -256,6 +256,141 @@ test('forge_cancel 触发真实 AbortSignal，返回 cancel_requested 且最终�
     assert.equal(final.counts.READY, plan.taskCount - 1)
     assert.equal(final.counts.SUCCEEDED, 0)
     assert.equal(final.tasks.find((task) => task.id === firstTask.id).state, 'PAUSED')
+  } finally {
+    await mounted.cleanup()
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test('默认 DSH 原生调度：自动使用 dsh-native，在当前父 Agent 下启动托管子智能体并完成工作流', async () => {
+  const dir = tempDir()
+  const dbPath = join(dir, 'forge.db')
+  const starts = []
+  const subagents = {
+    getProvider(name) {
+      return name === 'spawn' ? { name } : undefined
+    },
+    async startActivation(spec) {
+      starts.push(spec)
+      let disposed = 0
+      return {
+        childId: `native-child-${starts.length}`,
+        name: `native-agent-${starts.length}`,
+        async dispose() { disposed += 1 },
+        result: Promise.resolve({
+          stopReason: 'completed',
+          output: [{ type: 'text', text: `native task result ${starts.length}` }],
+        }),
+      }
+    },
+  }
+  const mounted = mountPlugin({ dbPath, concurrency: 1, timeoutMs: 5000 }, { subagents })
+  try {
+    const parent = { id: 'live-parent-agent' }
+    const plan = await mounted.tools.get('forge_plan').execute({
+      goal: 'DSH native scheduling', mode: 'rea', acceptance: ['all tasks execute inside DSH'],
+    })
+    assert.equal(plan.ok, true, JSON.stringify(plan))
+    const approved = await mounted.tools.get('forge_approve').execute({ workflowId: plan.workflowId })
+    assert.equal(approved.ok, true, JSON.stringify(approved))
+    assert.ok(approved.approved.every((item) => item.adapterName === 'dsh-native'), JSON.stringify(approved))
+
+    const run = await mounted.tools.get('forge_run').execute({ workflowId: plan.workflowId }, { agent: parent })
+    assert.equal(run.ok, true, JSON.stringify(run))
+    assert.equal(run.started, true)
+    const final = await mounted.service.waitFor(plan.workflowId)
+    assert.equal(final.ok, true, JSON.stringify(final))
+    assert.equal(final.status, 'completed', JSON.stringify(final))
+    assert.equal(final.counts.SUCCEEDED, plan.taskCount)
+    assert.equal(starts.length, plan.taskCount)
+    assert.ok(starts.every((spec) => spec.parent === parent), '每个子任务都必须挂在当前 DSH Agent 下')
+    assert.ok(starts.every((spec) => spec.provider === 'spawn'))
+    assert.ok(starts.every((spec) => spec.delivery === 'caller'))
+    assert.deepEqual(starts.map((spec) => spec.label), plan.tasks.map((task) => `forge:${task.stage}`))
+    assert.match(starts[0].prompt[0].text, /Stage: triage/)
+    assert.match(starts[0].prompt[0].text, /DSH native scheduling/)
+    assert.match(starts[1].prompt[0].text, /Dependency result from /)
+    assert.match(starts[1].prompt[0].text, /native task result 1/)
+  } finally {
+    await mounted.cleanup()
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test('DSH 原生调度：forge_run 无调用 Agent 时拒绝启动，不伪造执行', async () => {
+  const dir = tempDir()
+  const dbPath = join(dir, 'forge.db')
+  let starts = 0
+  const subagents = {
+    getProvider(name) { return name === 'spawn' ? { name } : undefined },
+    async startActivation() { starts += 1; throw new Error('must not be called') },
+  }
+  const mounted = mountPlugin({ dbPath }, { subagents })
+  try {
+    const plan = await mounted.tools.get('forge_plan').execute({
+      goal: 'no caller agent', mode: 'rea', acceptance: ['reject without agent'],
+    })
+    assert.equal(plan.ok, true, JSON.stringify(plan))
+    const approved = await mounted.tools.get('forge_approve').execute({ workflowId: plan.workflowId })
+    assert.equal(approved.ok, true, JSON.stringify(approved))
+    const run = await mounted.tools.get('forge_run').execute({ workflowId: plan.workflowId })
+    assert.equal(run.ok, false)
+    assert.equal(run.error_code, 'DSH_AGENT_REQUIRED')
+    assert.equal(starts, 0)
+    const status = await mounted.service.status({ workflowId: plan.workflowId })
+    assert.equal(status.ok, true, JSON.stringify(status))
+    assert.equal(status.status, 'planned')
+    assert.equal(status.counts.SUCCEEDED, 0)
+  } finally {
+    await mounted.cleanup()
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test('外部 Adapter 兼容：按 role 注册的 Adapter 优先，其余任务回落到 dsh-native', async () => {
+  const dir = tempDir()
+  const dbPath = join(dir, 'forge.db')
+  const starts = []
+  const subagents = {
+    getProvider(name) { return name === 'spawn' ? { name } : undefined },
+    async startActivation(spec) {
+      starts.push(spec)
+      return {
+        childId: `native-child-${starts.length}`,
+        name: `native-agent-${starts.length}`,
+        async dispose() {},
+        result: Promise.resolve({ stopReason: 'completed', output: [{ type: 'text', text: 'native result' }] }),
+      }
+    },
+  }
+  const mounted = mountPlugin({ dbPath, concurrency: 1, timeoutMs: 5000 }, { subagents })
+  try {
+    let externalExecuted = 0
+    const registered = mounted.service.registerAdapter('research', {
+      async execute(task) { externalExecuted += 1; return { externalTask: task.id } },
+      verify: (output, task) => output?.externalTask === task.id,
+    })
+    assert.equal(registered.ok, true, JSON.stringify(registered))
+    const plan = await mounted.tools.get('forge_plan').execute({
+      goal: 'external adapter override', mode: 'rea', acceptance: ['role-specific adapter wins'],
+    })
+    assert.equal(plan.ok, true, JSON.stringify(plan))
+    const approved = await mounted.tools.get('forge_approve').execute({ workflowId: plan.workflowId })
+    assert.equal(approved.ok, true, JSON.stringify(approved))
+    const byTask = new Map(approved.approved.map((item) => [item.taskId, item.adapterName]))
+    const triage = plan.tasks.find((task) => task.stage === 'triage')
+    assert.equal(byTask.get(triage.id), 'research')
+    assert.equal(approved.approved.filter((item) => item.adapterName === 'dsh-native').length, plan.taskCount - 1)
+
+    const run = await mounted.tools.get('forge_run').execute(
+      { workflowId: plan.workflowId },
+      { agent: { id: 'parent-for-mixed-run' } },
+    )
+    assert.equal(run.ok, true, JSON.stringify(run))
+    const final = await mounted.service.waitFor(plan.workflowId)
+    assert.equal(final.status, 'completed', JSON.stringify(final))
+    assert.equal(externalExecuted, 1)
+    assert.equal(starts.length, plan.taskCount - 1)
   } finally {
     await mounted.cleanup()
     rmSync(dir, { recursive: true, force: true })

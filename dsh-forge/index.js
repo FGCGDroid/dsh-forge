@@ -8,9 +8,10 @@
  *     策略判定与审批绑定、Adapter 清单登记、报告渲染
  *
  * 它不做什么（规格 §3.2 的边界 + §6.1 的诚实要求）：
- *   · 不执行任何外部适配器（Ghidra/JADX/Frida/Playwright 均未实现，也未声称实现）
+ *   · 不内置或自动启动外部应用（Ghidra/JADX/Frida/Playwright 等仍为未实现的声明）；
+ *     编排任务默认由 DSH 原生托管子智能体执行，宿主也可按 role 注册外部 Adapter
  *   · 不是沙箱：策略是决策层，真正的隔离必须由宿主/OS/容器提供
- *   · 不做持久化：本插件只维护进程内状态；工程数据由两个产品包各自落盘
+ *   · 旧 `forge` 契约工具仍使用进程内状态；编排工作流使用 SQLite 持久化
  */
 
 import {
@@ -32,8 +33,9 @@ import { DECISIONS, POLICY_ID, REGISTRY, decide, grantApproval, verifyApproval }
 import { PLANNED_ADAPTERS, createRegistry, validateManifest } from './src/adapters/registry.js'
 import { buildReport, checkEvidenceRefs, renderMarkdown, renderReport, SUPPORTED_FORMATS } from './src/reports/report.js'
 import { ForgeService } from './src/orchestration/forge-service.js'
+import { createDshNativeAdapter } from './src/orchestration/dsh-native.js'
 
-export { ForgeService }
+export { ForgeService, createDshNativeAdapter }
 
 export const name = 'dsh-forge'
 
@@ -261,16 +263,17 @@ export function orchestrationToolDefinitions(service) {
     {
       name: 'forge_run',
       description:
-        '启动该工作流的统一 Runtime：只领取属于该计划的 READY 任务，由已注册 Adapter 执行并验证结果。'
-        + '立即返回 workflowId / planId / running；不阻塞等待长任务完成。每个 adapter.execute 仍受策略与审批约束。',
+        '启动该工作流的统一 Runtime：只领取属于该计划的 READY 任务。默认由 DSH 托管子智能体在当前会话内执行'
+        + '（沿用当前 DSH 预设、工具与模型）；若宿主按 role 注册了外部 Adapter，则优先使用该 Adapter。'
+        + '立即返回 workflowId / planId / running；不阻塞等待长任务完成。每次任务执行仍需匹配审批。',
       parameters: {
         type: 'object',
         properties: { ...workflowProperties },
         additionalProperties: false,
       },
       output: output(),
-      async execute(args) {
-        return call(() => service.run(args ?? {}))
+      async execute(args, exec) {
+        return call(() => service.run(args ?? {}, { parentAgent: exec?.agent }))
       },
     },
     {
@@ -289,8 +292,8 @@ export function orchestrationToolDefinitions(service) {
     {
       name: 'forge_approve',
       description:
-        '为指定工作流（可选指定 taskId）的 adapter.execute 签发限时审批，绑定 project、taskId、adapterName、attempt 与 TTL。'
-        + '不返回审批令牌本身。DSH 宿主会在工具入口向用户请求确认。',
+        '为指定工作流（可选指定 taskId）的本次任务执行签发限时审批，绑定 project、taskId、adapterName、attempt 与 TTL；'
+        + 'DSH 原生执行对应 adapterName=dsh-native。不返回审批令牌本身。DSH 宿主会在工具入口向用户请求确认。',
       parameters: {
         type: 'object',
         properties: {
@@ -347,7 +350,7 @@ export function describe() {
     schema_version: SCHEMA_VERSION,
     optional_products: [...OPTIONAL_PRODUCTS],
     tools: [TOOL_NAME, ...ORCHESTRATION_TOOL_NAMES],
-    note: '契约工具只做契约与决策；编排工具通过 SQLite 持久化并经已注册 Adapter 执行；不执行外部适配器（未注册的执行器不会被调用）；不是沙箱。',
+    note: '契约工具只做契约与决策；编排工具通过 SQLite 持久化，默认优先使用 DSH 原生子智能体（dsh-native）在当前会话内执行，也可由宿主按 role 注册外部 Adapter；不内置或自动启动外部应用；不是沙箱。',
   }
 }
 
@@ -365,6 +368,29 @@ export function apply(ctx, config = {}) {
     ...(options.shouldRetry !== undefined ? { shouldRetry: options.shouldRetry } : {}),
     ...(options.adapters !== undefined ? { adapters: options.adapters } : {}),
   })
+  let subagents
+  try {
+    subagents = typeof ctx.get === 'function' ? ctx.get('subagents') : undefined
+  } catch {
+    subagents = undefined
+  }
+  const nativeOptions = options.native !== null && typeof options.native === 'object' ? options.native : {}
+  const nativeProvider = String(nativeOptions.providerName ?? options.nativeProvider ?? 'spawn').trim() || 'spawn'
+  const nativeAvailable = Boolean(subagents && typeof subagents.startActivation === 'function' &&
+    typeof subagents.getProvider === 'function')
+  const configuredAdapters = options.adapters instanceof Map
+    ? new Set(options.adapters.keys())
+    : new Set(Object.keys(options.adapters ?? {}))
+  if (options.native === true && !nativeAvailable) {
+    throw new Error('DSH native scheduling was requested but ctx.get("subagents") is unavailable')
+  }
+  if (options.native !== false && nativeAvailable && !configuredAdapters.has('dsh-native')) {
+    const registered = service.registerAdapter('dsh-native', createDshNativeAdapter({
+      subagents,
+      providerName: nativeProvider,
+    }))
+    if (!registered.ok) throw new Error(registered.error ?? 'Failed to register dsh-native adapter')
+  }
   // Expose the single ForgeService instance itself so hosts can register
   // adapters / read state directly; attach the legacy describe() fields too.
   Object.assign(service, describe())
@@ -416,8 +442,9 @@ export function apply(ctx, config = {}) {
       await service.shutdown()
     }
   })
-  ctx.logger?.info?.('%s: 就绪（工具 %s 个；编排工作流使用 SQLite + 已注册 Adapter；两个产品包可选）',
-    name, 1 + ORCHESTRATION_TOOL_NAMES.length)
+  ctx.logger?.info?.('%s: 就绪（工具 %s 个；编排工作流使用 SQLite + %s；两个产品包可选）',
+    name, 1 + ORCHESTRATION_TOOL_NAMES.length,
+    nativeAvailable ? `DSH 原生子智能体（provider=${nativeProvider}）` : '已注册 Adapter')
 }
 
 export default { name, inject, apply }

@@ -114,7 +114,11 @@ export class ForgeService {
     this.#ownsStore = options.store === undefined
     this.#storePath = options.dbPath ?? defaultDbPath()
     this.#registry = options.registry ?? new AdapterRegistry()
-    this.#selectAdapter = options.selectAdapter ?? ((task) => task.role)
+    this.#selectAdapter = options.selectAdapter ?? ((task) => {
+      if (this.#registry.has(task.role)) return task.role
+      if (this.#registry.has('dsh-native')) return 'dsh-native'
+      return task.role
+    })
     if (typeof this.#selectAdapter !== 'function') throw new Error('selectAdapter must be a function')
     this.#authorize = options.authorize ?? createPolicyAuthorizer((scope) => this.#findApproval(scope))
     if (typeof this.#authorize !== 'function') throw new Error('authorize must be a function')
@@ -170,6 +174,7 @@ export class ForgeService {
       planHash,
       controller: null,
       runPromise: null,
+      parentAgent: null,
       settled: false,
       started: false,
       cancelRequested: false,
@@ -201,11 +206,14 @@ export class ForgeService {
     return record
   }
 
-  #resolveAdapter(record, task) {
+  #enrichTask(record, task) {
     const planned = record.plan.tasks.find((item) => item.id === task.id)
     if (!planned) throw new Error('Task does not belong to the workflow plan')
-    const enriched = { ...planned, ...task, role: planned.role, stage: planned.stage, title: planned.title, dependencies: planned.dependencies }
-    return this.#selectAdapter(enriched)
+    return { ...planned, ...task, role: planned.role, stage: planned.stage, title: planned.title, dependencies: planned.dependencies }
+  }
+
+  #resolveAdapter(record, task) {
+    return this.#selectAdapter(this.#enrichTask(record, task))
   }
 
   #summarize(record) {
@@ -353,7 +361,7 @@ export class ForgeService {
     }
   }
 
-  async run(input = {}) {
+  async run(input = {}, options = {}) {
     if (this.#closed) return this.#closedResult()
     const idInfo = readWorkflowId(input)
     if (idInfo.error) return invalidArguments([idInfo.error])
@@ -376,6 +384,21 @@ export class ForgeService {
         alreadyRunning: true,
       }
     }
+    const parentAgent = isObject(options) && options.parentAgent !== undefined ? options.parentAgent : null
+    for (const planned of record.plan.tasks) {
+      try {
+        const adapterName = this.#resolveAdapter(record, planned)
+        if (this.#registry.get(adapterName)?.requiresCallerAgent === true && !parentAgent) {
+          return {
+            ok: false,
+            error_code: 'DSH_AGENT_REQUIRED',
+            error: 'DSH-native scheduling requires forge_run to be invoked by a live DSH Agent',
+          }
+        }
+      } catch {
+        // Missing/unregistered adapters are reported per task by the Runtime.
+      }
+    }
     let store
     try {
       store = this.#ensureStore()
@@ -383,6 +406,7 @@ export class ForgeService {
       return { ok: false, error_code: 'STORE_UNAVAILABLE', error: safeMessage(error, this.#storePath) }
     }
     record.controller = new AbortController()
+    record.parentAgent = parentAgent
     record.cancelRequested = false
     record.settled = false
     record.started = true
@@ -396,6 +420,7 @@ export class ForgeService {
           project: record.project,
           registry: this.#registry,
           selectAdapter: (task) => this.#resolveAdapter(record, task),
+          prepareTask: (task) => this.#enrichTask(record, task),
           authorize: this.#authorize,
           concurrency: this.#concurrency,
           timeoutMs: this.#timeoutMs,
@@ -404,10 +429,15 @@ export class ForgeService {
           maxExecutions: this.#maxExecutions,
           maxAttempts: this.#maxAttempts,
           shouldRetry: this.#shouldRetry,
+          context: {
+            parentAgent: record.parentAgent,
+            getDependencyResults: (taskId) => store.getDependencyResults(record.project, taskId),
+          },
         })
       } catch (error) {
         record.error = safeMessage(error, this.#storePath)
       } finally {
+        record.parentAgent = null
         record.settled = true
       }
     })()

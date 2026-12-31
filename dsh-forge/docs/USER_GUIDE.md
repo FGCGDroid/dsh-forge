@@ -51,12 +51,12 @@ pnpm add link:<本目录绝对路径>
 { "workflowId": "..." }   // forge_status / forge_cancel / forge_report
 ```
 
-执行任务前，宿主需要通过 `dshForge.registerAdapter(name, adapter)` 注册可信 Adapter；未注册时任务会失败，不会假装执行。工作流状态持久化在 `$DSH_HOME/forge/forge.db`。
+如果当前 DSH 提供 `subagents` 服务，`apply()` 会自动注册 `dsh-native`，`forge_run` 直接在当前会话下启动托管子智能体执行任务，**不需要先注册外部 Adapter 或启动外部应用**；子智能体沿用当前 DSH 预设、工具和模型。宿主仍可按 `role` 调用 `dshForge.registerAdapter(name, adapter)` 注册可信外部 Adapter，注册后会优先于 `dsh-native`。若宿主没有 `subagents` 服务且没有注册 Adapter，任务会失败，不会假装执行。工作流状态持久化在 `$DSH_HOME/forge/forge.db`。
 
 ## 4. 常见问题
 
 **Q：`forge task` 会不会真的跑任务？`forge_run` 呢？**
-旧 `forge action=task` 只记录状态迁移并写审计；新的 `forge_run` 会启动统一 Runtime，只执行属于该计划的任务，并由通过 `dshForge.registerAdapter()` 注册的可信 Adapter 完成实际工作。
+旧 `forge action=task` 只记录状态迁移并写审计；新的 `forge_run` 会启动统一 Runtime，只执行属于该计划的任务。默认由 DSH 原生 `dsh-native` 在当前会话下启动托管子智能体完成实际工作（每个任务仍需先由 `forge_approve` 确认）；如果宿主按 `role` 注册了外部 Adapter，则优先用该 Adapter。
 
 **Q：为什么 `project.init` 总被要求审批？**
 它是写操作且已登记为需审批动作。用 `forge action=policy input.kind=grant` 签发一次性审批，
@@ -69,7 +69,7 @@ pnpm add link:<本目录绝对路径>
 不能。传了会直接报错。规格把这两种格式列为"条件成熟后再增加"。
 
 **Q：适配器能跑吗？**
-插件不内置 Ghidra/JADX/Frida/Playwright 等外部适配器实现，`forge adapter list` 仍显示五个 `not-implemented`。编排 Runtime 只调用宿主显式注册的 Adapter；登记声明 ≠ 可用。
+插件不内置 Ghidra/JADX/Frida/Playwright 等外部适配器实现，`forge adapter list` 仍显示五个 `not-implemented`。编排 Runtime 默认使用 DSH 原生托管子智能体（不启动外部应用），也可由宿主按 `role` 注册外部 Adapter 覆盖；外部清单登记 ≠ 可用。
 
 **Q：它隔离我的样本吗？**
 不。它不是沙箱；策略只是决策层。真正的隔离要由宿主、操作系统或容器提供（隔离构建适配器另见 `CONTAINER_BUILD.md`）。
@@ -89,4 +89,4 @@ node src/cli/index.mjs adapter list      # 适配器状态
 ## 6. 限制
 
 见 `docs/RELEASE_CHECKLIST.md` §5。最重要三条：
-不是沙箱；不内置外部适配器（仅执行宿主注册的 Adapter）；旧 `forge` 契约工具使用进程内状态，而编排工作流工具使用 SQLite 持久化。
+不是沙箱；不内置外部应用适配器（默认由 DSH 原生托管子智能体执行，外部 Adapter 可选）；旧 `forge` 契约工具使用进程内状态，而编排工作流工具使用 SQLite 持久化。

@@ -114,6 +114,7 @@ test('describe() 与实际注册的能力一致', () => {
   const info = describe()
   assert.equal(info.name, 'dsh-forge')
   assert.equal(info.preset, PRESET_ID)
-  assert.match(info.note, /不执行外部适配器/)
+  assert.match(info.note, /DSH 原生子智能体/)
+  assert.match(info.note, /不内置或自动启动外部应用/)
   assert.deepEqual(info.tools, [TOOL_NAME, ...ORCHESTRATION_TOOL_NAMES])
 })

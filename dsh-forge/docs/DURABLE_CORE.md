@@ -36,7 +36,7 @@ try {
 | 工具 | 作用 | 关键语义 |
 |---|---|---|
 | `forge_plan` | `goal + mode + constraints + acceptance` → `planGoal → validatePlan → submitPlan` | 返回 `workflowId / planId / planHash / taskCount / status:planned`；只持久化计划，不执行任务 |
-| `forge_run` | 启动统一 Runtime（`runReadyTasks`） | 只领取属于本计划的 READY 任务；由已注册 Adapter 的 `execute` / `verify` 执行；立即返回 `running`，不阻塞工具调用 |
+| `forge_run` | 启动统一 Runtime（`runReadyTasks`） | 只领取属于本计划的 READY 任务；默认由 DSH 原生执行器 `dsh-native` 启动当前父 Agent 下的托管子智能体，沿用当前 DSH 预设/工具/模型；立即返回 `running`，不阻塞工具调用 |
 | `forge_status` | 按 `workflowId` / `planId` 查询 | 读取同一 SQLite 中的真实任务状态、计数与 `active / cancelRequested`；不据计划存在而谎报完成 |
 | `forge_approve` | 签发 `adapter.execute` 审批 | 绑定 `project + taskId + adapterName + attempt` 与 TTL（默认 5 分钟，最大 24 小时）；不返回令牌；DSH 在 `tools/pre-execute` 上以 `ask` 要求用户确认后才执行 |
 | `forge_cancel` | 请求取消活动执行 | 触发 Runtime 的 AbortSignal；返回 `cancel_requested`、`terminated:false`；最终状态必须查询 `forge_status`，Runtime 当前会把被中止的领租任务置为 `PAUSED` |
@@ -46,7 +46,10 @@ try {
 - 默认数据库：`$DSH_HOME/forge/forge.db`（可用 `DSH_FORGE_DB` 或 `apply(ctx, { dbPath })` 覆盖；`:memory:` 用于测试）。
 - 工作流元数据以 `workflow.created` 事件追加到现有 `events` 表，计划 JSON 以 artifact 持久化；不需要 schema 迁移。重载后凭 `workflowId` 可重新读取计划与任务状态。
 - 默认授权使用 `createPolicyAuthorizer`，每个 `adapter.execute` 必须有匹配 scope 的审批；也可在实例化 `ForgeService` 时注入受信任宿主的 `authorize` 函数（测试/宿主自担风险）。
-- Adapter 由可信宿主通过 `service.registerAdapter(name, adapter)` 注册（或 `apply` 配置 `adapters` 注入），插件不内置未实现的外部工具适配器。默认 `selectAdapter(task) = task.role`，可通过构造配置覆盖。
+- 当 DSH 提供 `ctx.subagents` 时，`apply()` 自动注册 `dsh-native`（`dsh-forge/dsh-native`）。它调用 `ctx.subagents.startActivation({ provider, parent, delivery: 'caller', ... })`，每个任务在调用 `forge_run` 的当前 DSH Agent 下作为托管子智能体运行；子智能体沿用当前 DSH 预设、可用工具和父模型路由。插件自身不启动 Ghidra/JADX/Frida/Playwright 等外部应用，也不把子智能体未完成的结果当作成功。
+- 默认选择顺序：已按 `role` 注册的外部 Adapter 优先；否则使用 `dsh-native`；都没有时仍报告未注册 Adapter。外部 Adapter 由可信宿主通过 `service.registerAdapter(name, adapter)` 注册（或 `apply` 配置 `adapters` 注入）；可用 `apply(ctx, { native: false })` 禁用内置原生执行器，或用 `nativeProvider` / `native.providerName` 指定 DSH provider（默认 `spawn`）。
+- `forge_run` 需要由真实 DSH Agent 调用：原生执行器要求当前调用上下文提供父 Agent（`exec.agent`），缺失时返回 `DSH_AGENT_REQUIRED`，不启动任务。宿主没有 `subagents` 服务时插件保留外部 Adapter 路径，不伪造原生执行。
+- 原生执行器通过当前工作流控制器转发取消：中止时调用托管激活的 `dispose()`，并按 Runtime 的统一语义将中止任务记为 `PAUSED`；失败会记录真实错误。子智能体完成结果仅做“非空文本 + `stopReason=completed`”的结构校验，不替代独立验证或证据审计。
 - `shutdown()`：置为关闭状态，向所有活动执行发出取消请求，等待执行 Promise 落盘，再关闭自有数据库连接；关闭后的工具调用返回 `SERVICE_CLOSED`，不会领取新任务。再次加载同一 `dbPath` 可读取旧状态。
 
 ## 边界

@@ -52,7 +52,9 @@ index.js ──► src/cli, src/core, src/security, src/adapters, src/reports
   │
   ├─ forge_plan ──► ForgeService.plan ──► planGoal → validatePlan → submitPlan → ForgeStore（SQLite）
   ├─ forge_approve ──► DSH tools/pre-execute ask → ForgeService.approve（限时、绑定 scope）
-  ├─ forge_run ──► ForgeService.run ──► runReadyTasks → 已注册 Adapter.execute/verify
+  ├─ forge_run ──► ForgeService.run ──► runReadyTasks
+  │     ├─ 默认：dsh-native → ctx.subagents.startActivation（当前父 Agent 下的 DSH 托管子智能体）
+  │     └─ 覆盖：按 role 注册的外部 Adapter.execute/verify
   ├─ forge_status / forge_cancel / forge_report ──► ForgeService（读取或控制同一 workflowId）
   │
   ├─ forge action=policy  ──► 决策（ALLOW / DENY / REQUIRE_APPROVAL）
@@ -63,8 +65,10 @@ index.js ──► src/cli, src/core, src/security, src/adapters, src/reports
   └─ forge action=report  ──► 校验 → 渲染 JSON / Markdown
 ```
 
-旧契约工具 `forge` 的路径不启动子进程或网络请求；编排工具只通过显式注册的
-Adapter 执行任务，插件本身不内置外部分析/构建适配器，也不把未注册执行器当作可用。
+旧契约工具 `forge` 的路径不启动子进程或网络请求。编排工具默认把任务交给当前
+DSH 会话下的托管子智能体执行，子智能体沿用当前 DSH 预设、工具与模型；插件自身
+不内置 Ghidra/JADX/Frida/Playwright 等外部应用适配器，也不把未注册执行器或未完成
+的子智能体结果当作成功。宿主仍可按 `role` 注册外部 Adapter 覆盖原生执行。
 
 ## 4. 预设结构
 

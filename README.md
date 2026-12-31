@@ -163,8 +163,9 @@ flowchart TB
     style AD fill:#3f1d1d,color:#fee2e2
 ```
 
-旧契约工具路径不启动子进程或发起网络请求；v1.1 起的编排 Runtime 只调用宿主显式注册的 Adapter，
-插件不内置 Ghidra / JADX / Frida / Playwright 等执行器。
+旧契约工具路径不启动子进程或发起网络请求；编排 Runtime 在当前 DSH 提供 `subagents` 服务时，
+默认把每个任务交给当前会话下的 DSH 托管子智能体执行（沿用当前预设、工具与模型）。
+插件不内置 Ghidra / JADX / Frida / Playwright 等执行器；宿主仍可按 `role` 注册外部 Adapter 覆盖执行。
 
 ## 05 · 30 秒跑起来
 
@@ -173,7 +174,7 @@ git clone https://github.com/FGCGDroid/dsh-forge.git
 cd dsh-forge/dsh-forge
 
 node examples/run-demo.mjs   # 不装 DSH 也能跑：非法证据被拒 → 跳步被拒 → DENY → 审批失效 → 报告
-npm run check                # 结构 + 技能目录预检 + 环境 + 358 项测试
+npm run check                # 结构 + 技能目录预检 + 环境 + 364 项测试
 
 # 重新生成上面那张演示图（两步：抓真实输出 → 渲染 SVG）
 node examples/run-demo.mjs > ../docs/demo/run-demo.log
@@ -204,10 +205,10 @@ pnpm add file:C:/path/to/dsh-forge-1.1.0.tgz
 |---|:--|---|
 | 契约 | ✅ 6 类实体 · 8 份 JSON Schema · 版本兼容判定 | — |
 | 状态机 | ✅ 10 态 · 严格迁移表 · 终态不可迁 · 恢复规则 | ❌ 完整失败传播 / 重规划（P1-A 后续） |
-| 编排 | ✅ PlanValidator · DurableStore · Runtime · ForgeService · 6 个 DSH 编排工具 | ❌ 取消确认/fencing、跨重启恢复、重试与证据闭环加固（P1/P2 后续） |
+| 编排 | ✅ PlanValidator · DurableStore · Runtime · ForgeService · 6 个 DSH 编排工具 · DSH 原生子智能体执行 | ❌ 取消确认/fencing、跨重启恢复、重试与证据闭环加固（P1/P2 后续） |
 | 安全 | ✅ 默认拒绝 · 审批绑定 · 路径边界 · 配额 · 超时 · 注入识别 · 脱敏 · 审计 | ❌ **沙箱**（靠 OS/容器） |
 | 报告 | ✅ JSON / Markdown · 十一项内容 · 证据引用校验 | ❌ HTML / SARIF |
-| 适配器 | ✅ 清单校验 · 生命周期状态机 · 5 个能力声明 | ❌ 内置外部实现（执行层只调用宿主显式注册的 Adapter） |
+| 适配器 | ✅ DSH 原生子智能体（`dsh-native`，沿用当前 DSH 预设/工具/模型）· 外部 Adapter 按 role 注册覆盖 | ❌ 内置 Ghidra/JADX/Frida/Playwright 等外部实现 |
 | CLI | ✅ `doctor` `schema` `policy check` `adapter list` | ❌ `rea` / `craft` 子命令（属产品，明确失败） |
 
 ## 07 · 它挡不住什么
@@ -219,7 +220,7 @@ pnpm add file:C:/path/to/dsh-forge-1.1.0.tgz
 | 1 | 不是沙箱：没有容器、低权限账户、cgroup | 宿主 / OS / 容器 |
 | 2 | 不拦模型：绕开 `forge` 直接用 fs/shell 工具 | 宿主的工具策略 |
 | 3 | 不解析二进制：解析器内存安全不在本仓库 | 产品包 + 隔离环境 |
-| 4 | 不内置外部适配器：登记 ≠ 可用；只执行宿主注册的可信 Adapter | 宿主注册 Adapter / 后续阶段 |
+| 4 | 不内置外部应用适配器：默认执行者是 DSH 托管子智能体；如需外部分析程序，仍由宿主显式注册 Adapter 并承担权限责任 | DSH 宿主预设 / 宿主注册 Adapter |
 | 5 | 恢复语义未完成：重启后能读持久化状态，但租约恢复、失败传播、重规划还未完成 | P1/P2 后续阶段 |
 
 `docs/SECURITY_POLICY.md` 与 `docs/THREAT_MODEL.md` 逐条写了"谁负责挡"。
@@ -228,10 +229,10 @@ pnpm add file:C:/path/to/dsh-forge-1.1.0.tgz
 
 | 项 | 状态 |
 |---|---|
-| 测试 | ✅ 358 项（含 P0-A PlanValidator、P0-B ForgeService/DSH 编排入口） |
+| 测试 | ✅ 364 项（含 P0-A PlanValidator、P0-B ForgeService/DSH 编排入口、DSH 原生子智能体调度） |
 | 结构校验 | ✅ 预设 16 行 · 三个 `!!js` 表达式零抛错 |
 | 平台 | ✅ Windows 11 x64 实测 · ⬜ Ubuntu / macOS 未验证 |
-| 与真实会话联调 | ✅ DSH 0.4.0-rc.1 真实宿主级插件冒烟（本地测试 Adapter + 宿主审批桩）；真实 GUI 已实调 forge_plan/status/report/cancel；真实模型/外部分析适配器未验证 |
+| 与真实会话联调 | ✅ DSH 0.4.1-alpha.1 真实 `SubagentRuntime` 宿主级冒烟（原生子智能体执行 REA 5/5 任务，测试模型响应）；DSH 0.4.0-rc.1/rc.2 原有宿主冒烟通过；真实模型/外部分析适配器未验证 |
 | 演示素材 | ✅ `docs/demo/demo.svg`（真实 stdout 逐行回放，可复现） |
 
 ## 09 · 文档
