@@ -1,5 +1,6 @@
 import { triageFile, compareTriage } from './triage.js'
 export { triageFile, compareTriage }
+export { inspectLicenses, inspectHar } from './inventory.js'
 
 /** External analysis providers are opt-in. The host owns authorization and isolation. */
 export class AnalysisProviders {

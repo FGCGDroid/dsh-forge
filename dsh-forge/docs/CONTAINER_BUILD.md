@@ -18,7 +18,7 @@
 
 ## 验收
 
-普通测试使用模拟 Docker 调用，覆盖参数、授权、链接拒绝和清理。真实验收需要本地 Docker 和已加载的固定 Node 镜像。
+普通测试使用模拟 Docker 调用，覆盖参数、授权、链接拒绝和清理。GitHub Actions 的 Ubuntu 任务使用固定摘要的 Node 镜像执行真实验收。也可在部署机器上运行同一测试，验证该环境的配置。
 
 ```powershell
 $env:FORGE_CONTAINER_TEST_IMAGE = '本地镜像名@sha256:实际的64位摘要'
