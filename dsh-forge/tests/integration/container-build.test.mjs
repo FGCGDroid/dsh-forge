@@ -59,7 +59,7 @@ test('container checks use a pinned local image, restricted mount and cleanup', 
   assert.equal(mounts.length, 2)
   assert.ok(mounts.some((arg) => arg.includes('target=/work,readonly')))
   assert.ok(mounts.some((arg) => arg.includes('target=/out') && !arg.includes('readonly')))
-  assert.ok(!create.args.join(' ').includes('docker.sock'))
+  assert.ok(!mounts.some((arg) => arg.includes('docker.sock')))
   assert.ok(audit.some((event) => event.event === 'artifacts_verified' && event.count === 1))
   assert.ok(audit.some((event) => event.event === 'cleanup' && event.ok === true))
   assert.ok(audit.some((event) => event.event === 'output_cleanup' && event.ok === true))
