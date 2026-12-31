@@ -112,7 +112,7 @@ export class EvidenceLedger {
     return entries
   }
 
-  append(project, input, { visibility, artifactHash }) {
+  append(project, input, { visibility, artifactHash, correlationId, workflowId }) {
     const checked = evidence(input)
     if (!checked.ok) throw new Error(checked.errors.join('; '))
     const record = checked.value
@@ -141,13 +141,16 @@ export class EvidenceLedger {
       }
       db.prepare('INSERT INTO evidence(project_id,id,record,artifact_hash) VALUES(?,?,?,?)')
         .run(project, record.id, JSON.stringify({ evidence: record, visibility }), artifactHash)
-      this.store.event(project, 'evidence.appended', { id: record.id, visibility, artifactHash })
+      this.store.event(project, 'evidence.appended', { id: record.id, visibility, artifactHash }, {
+        ...(typeof correlationId === 'string' ? { correlationId } : {}),
+        ...(typeof workflowId === 'string' ? { workflowId } : {}),
+      })
       return this.get(project, record.id)
     })
   }
 
   /** Store an independent verification reference without rewriting the original claim. */
-  verify(project, evidenceId, supportingId, verifier, result) {
+  verify(project, evidenceId, supportingId, verifier, result, meta = {}) {
     if (!text(verifier) || !['confirmed', 'rejected'].includes(result)) throw new Error('Invalid verification')
     if (evidenceId === supportingId) throw new Error('Verification requires distinct evidence')
     return this.store.transaction(() => {
@@ -169,7 +172,10 @@ export class EvidenceLedger {
       const id = randomUUID()
       this.store.db.prepare('INSERT INTO evidence_verifications(project_id,id,evidence_id,verifier,result,created_at) VALUES(?,?,?,?,?,?)')
         .run(project, id, evidenceId, verifier, JSON.stringify({ verdict: result, supportingId }), Date.now())
-      this.store.event(project, 'evidence.verified', { id, evidenceId, supportingId, verifier, result })
+      this.store.event(project, 'evidence.verified', { id, evidenceId, supportingId, verifier, result }, {
+        ...(typeof meta.correlationId === 'string' ? { correlationId: meta.correlationId } : {}),
+        ...(typeof meta.workflowId === 'string' ? { workflowId: meta.workflowId } : {}),
+      })
       return id
     })
   }

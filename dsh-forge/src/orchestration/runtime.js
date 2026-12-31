@@ -162,7 +162,8 @@ function raceAbort(work, signal) {
  */
 export async function runReadyTasks({ store, project, registry, selectAdapter, authorize, concurrency = 2,
   timeoutMs = 55000, signal, taskIds, maxExecutions = 1000, maxAttempts = 1, shouldRetry, context,
-  prepareTask, cancelGraceMs = 2000, independentVerify, retryDelayMs = defaultRetryDelay }) {
+  prepareTask, cancelGraceMs = 2000, independentVerify, retryDelayMs = defaultRetryDelay,
+  requestCorrelationId = null }) {
   if (!Number.isInteger(concurrency) || concurrency < 1 || concurrency > 32) throw new Error('Invalid concurrency')
   if (!Number.isSafeInteger(timeoutMs) || timeoutMs < 1 || timeoutMs > 3600000) throw new Error('Invalid timeout')
   if (typeof authorize !== 'function') throw new Error('An authorization function is required')
@@ -220,7 +221,9 @@ export async function runReadyTasks({ store, project, registry, selectAdapter, a
         leaseId: task.token,
         fencingToken: task.attempt,
         idempotencyKey: `${project}:${task.id}`,
-        correlationId: task.runId,
+        correlationId: task.correlationId ?? task.runId,
+        ...(typeof requestCorrelationId === 'string' && requestCorrelationId !== ''
+          ? { requestCorrelationId } : {}),
       }
       let authorized = false
       let adapter = null
@@ -302,7 +305,14 @@ export async function runReadyTasks({ store, project, registry, selectAdapter, a
         }
         const output = await raceAbort(execute, controller.signal)
         if (controller.signal.aborted) throw controller.signal.reason
-        const hash = store.complete(project, task.id, task.token, JSON.stringify(output), 'application/json', {
+        const artifactContent = Object.keys(inputBinding).length > 0
+          ? JSON.stringify({
+              schema_version: '1.0', kind: 'forge.task.output',
+              ...(typeof execution.correlationId === 'string' ? { correlationId: execution.correlationId } : {}),
+              inputs: inputBinding, output,
+            })
+          : JSON.stringify(output)
+        const hash = store.complete(project, task.id, task.token, artifactContent, 'application/json', {
           verification,
           executionId: execution.executionId,
           ...(Object.keys(inputBinding).length > 0 ? { inputs: inputBinding } : {}),

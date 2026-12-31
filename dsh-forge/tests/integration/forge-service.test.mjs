@@ -91,9 +91,11 @@ test('DSH 工具入口：forge_plan 写入真实 SQLite，forge_run 由注册 Ad
   const mounted = mountPlugin({ dbPath, concurrency: 1, timeoutMs: 5000, selectAdapter: () => 'test' })
   try {
     const executed = []
+    const executions = []
     const adapter = {
-      async execute(task) {
+      async execute(task, options) {
         executed.push(task.id)
+        executions.push(options.execution)
         await delay(2)
         return { taskId: task.id }
       },
@@ -114,6 +116,7 @@ test('DSH 工具入口：forge_plan 写入真实 SQLite，forge_run 由注册 Ad
     assert.equal(plan.status, 'planned')
     assert.match(plan.planHash, /^[0-9a-f]{64}$/)
     assert.equal(plan.taskCount, 9)
+    assert.match(plan.correlationId, /^[0-9a-f-]{36}$/)
     assert.equal(plan.tasks.find((task) => task.stage === 'review').role, 'reviewer')
 
     // 真实 SQLite 检查：计划、任务、工作流元数据均已持久化。
@@ -125,6 +128,7 @@ test('DSH 工具入口：forge_plan 写入真实 SQLite，forge_run 由注册 Ad
       assert.equal(workflow.projectId, plan.projectId)
       assert.equal(workflow.planId, plan.planId)
       assert.equal(workflow.planHash, plan.planHash)
+      assert.equal(workflow.correlationId, plan.correlationId)
       assert.equal(reader.getProject(plan.projectId).id, plan.projectId)
       assert.ok(reader.getArtifact(plan.projectId, plan.planHash))
       assert.ok(reader.db.prepare('SELECT COUNT(*) AS count FROM checkpoints WHERE project_id=?')
@@ -136,6 +140,7 @@ test('DSH 工具入口：forge_plan 写入真实 SQLite，forge_run 由注册 Ad
     const approved = await mounted.tools.get('forge_approve').execute({ workflowId: plan.workflowId })
     assert.equal(approved.ok, true, JSON.stringify(approved))
     assert.equal(approved.approvedCount, plan.taskCount)
+    assert.equal(approved.correlationId, plan.correlationId)
     assert.equal(JSON.stringify(approved).includes('digest'), false, '审批令牌不得回传给模型')
 
     const started = await mounted.tools.get('forge_run').execute({ workflowId: plan.workflowId })
@@ -144,12 +149,18 @@ test('DSH 工具入口：forge_plan 写入真实 SQLite，forge_run 由注册 Ad
     assert.equal(started.planId, plan.planId)
     assert.equal(started.status, 'running')
     assert.equal(started.started, true)
+    assert.equal(started.correlationId, plan.correlationId)
+    assert.match(started.requestCorrelationId, /^[0-9a-f-]{36}$/)
 
     const final = await mounted.service.waitFor(plan.workflowId)
     assert.equal(final.ok, true, JSON.stringify(final))
     assert.equal(final.status, 'completed', JSON.stringify(final))
     assert.equal(final.counts.SUCCEEDED, plan.taskCount)
     assert.ok(final.tasks.every((task) => task.state === 'SUCCEEDED'))
+    assert.equal(final.correlationId, plan.correlationId)
+    assert.ok(executions.length === plan.taskCount)
+    assert.ok(executions.every((execution) => execution.correlationId === plan.correlationId))
+    assert.ok(executions.every((execution) => execution.requestCorrelationId === started.requestCorrelationId))
     assert.ok(mounted.service.store.db.prepare('SELECT COUNT(*) AS count FROM checkpoints WHERE project_id=?')
       .get(plan.projectId).count >= 2, 'run settlement persists a current checkpoint')
     assert.deepEqual(executed, plan.tasks.map((task) => task.id), '执行顺序必须遵守 DAG 拓扑顺序')
@@ -161,6 +172,9 @@ test('DSH 工具入口：forge_plan 写入真实 SQLite，forge_run 由注册 Ad
     assert.equal(status.status, 'completed')
     assert.equal(status.counts.SUCCEEDED, plan.taskCount)
     assert.equal(status.recovery?.checkpoint?.status, 'current')
+    assert.equal(status.correlationId, plan.correlationId)
+    assert.match(status.requestCorrelationId, /^[0-9a-f-]{36}$/)
+    assert.notEqual(status.requestCorrelationId, started.requestCorrelationId)
     const statusAlias = await mounted.tools.get('forge_status').execute({ planId: plan.planId })
     assert.equal(statusAlias.ok, true)
 
@@ -168,6 +182,29 @@ test('DSH 工具入口：forge_plan 写入真实 SQLite，forge_run 由注册 Ad
     assert.equal(report.ok, true, JSON.stringify(report))
     assert.match(report.rendered, /completed/)
     assert.equal(report.report.tasks.length, plan.taskCount)
+    assert.equal(report.correlationId, plan.correlationId)
+    assert.equal(report.report.correlationId, plan.correlationId)
+    assert.match(report.rendered, new RegExp(`correlationId: ${plan.correlationId}`))
+
+    const events = mounted.service.store.db.prepare(
+      'SELECT type,payload FROM events WHERE project_id=? ORDER BY seq',
+    ).all(plan.projectId).map((row) => ({ type: row.type, payload: JSON.parse(row.payload) }))
+    for (const type of ['tasks.added', 'workflow.created', 'checkpoint.created', 'task.claimed',
+      'task.finished', 'artifact.registered', 'task.verified']) {
+      const matching = events.filter((event) => event.type === type)
+      assert.ok(matching.length > 0, `missing event ${type}`)
+      assert.ok(matching.every((event) => event.payload.correlationId === plan.correlationId),
+        `event ${type} must carry the workflow correlation id`)
+    }
+    const outputEvent = events.find((event) => event.type === 'task.finished' &&
+      event.payload.state === 'succeeded' && event.payload.artifactHash)
+    const outputArtifact = mounted.service.store.getArtifact(plan.projectId, outputEvent.payload.artifactHash)
+    const envelope = JSON.parse(outputArtifact.content.toString('utf8'))
+    assert.equal(envelope.kind, 'forge.task.output')
+    assert.equal(envelope.correlationId, plan.correlationId)
+    assert.equal(envelope.inputs.evidenceBindingDigest, plan.evidenceBindingDigest)
+    assert.equal(envelope.inputs.planRevision, plan.revision)
+    assert.equal(envelope.output.taskId, outputEvent.payload.id)
 
     const missing = await mounted.tools.get('forge_status').execute({ workflowId: 'missing-workflow' })
     assert.equal(missing.ok, false)
@@ -664,6 +701,14 @@ test('forge_evidence import-craft：把 Craft 文件证据桥接到 SQLite 账�
     })
     assert.equal(first.ok, true, JSON.stringify(first))
     assert.deepEqual(first.imported, ['craft-file-1'])
+    assert.match(first.requestCorrelationId, /^[0-9a-f-]{36}$/)
+    assert.equal(first.correlationId, first.requestCorrelationId)
+    const craftEvents = mounted.service.store.db.prepare(
+      "SELECT type,payload FROM events WHERE project_id=? AND type IN ('evidence.appended','artifact.registered') ORDER BY seq",
+    ).all(projectId).map((row) => ({ type: row.type, payload: JSON.parse(row.payload) }))
+    assert.ok(craftEvents.length >= 2)
+    assert.ok(craftEvents.every((event) => event.payload.correlationId === first.correlationId),
+      'Craft import artifact and evidence events must carry the request correlation id')
     const list = await mounted.tools.get('forge_evidence').execute({
       action: 'list', projectId,
     })

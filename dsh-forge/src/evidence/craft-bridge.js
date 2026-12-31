@@ -7,7 +7,7 @@ import { loadEvidence, validateEvidence } from '../engines/craft/evidence.js'
  * their source, environment and limitations; malformed or dangling records are
  * reported instead of silently accepted.
  */
-export async function importCraftEvidence({ project, root, store, ledger }) {
+export async function importCraftEvidence({ project, root, store, ledger, meta = {} }) {
   if (typeof project !== 'string' || project.trim() === '') throw new Error('project is required')
   if (typeof root !== 'string' || root.trim() === '') throw new Error('root is required')
   if (!store || typeof store.putArtifact !== 'function') throw new Error('A durable store is required')
@@ -66,7 +66,7 @@ export async function importCraftEvidence({ project, root, store, ledger }) {
           }
           superseded.push({ id: record.id, from: latest.evidence.id, to: target.id })
         }
-        store.putArtifact(project, rawRecord, 'application/json')
+        store.putArtifact(project, rawRecord, 'application/json', meta)
         const visibility = target.status === 'DERIVED' ? 'derived' : 'internal-analysis'
         ledger.append(project, {
           ...target,
@@ -76,7 +76,7 @@ export async function importCraftEvidence({ project, root, store, ledger }) {
           collected_at: record.timestamp,
           scope: Array.isArray(record.scope) ? record.scope : ['craft'],
           content_hash: artifactHash,
-        }, { visibility, artifactHash })
+        }, { visibility, artifactHash, ...meta })
         imported.push(target.id)
         progress = true
       } catch (error) {

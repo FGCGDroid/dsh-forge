@@ -53,7 +53,7 @@ pnpm add link:<本目录绝对路径>
 
 如果当前 DSH 提供 `subagents` 服务（已在 DSH 0.4.1-alpha.1 验证），`apply()` 会自动注册 `dsh-native`，`forge_run` 直接在当前会话下启动托管子智能体执行任务，**不需要先注册外部 Adapter 或启动外部应用**；`research / architect / reviewer / evidence-analyst` 默认使用只读的 `forge-readonly` 预设，缺失时拒绝启动，其他角色沿用当前 DSH 预设和模型。宿主仍可按 `role` 调用 `dshForge.registerAdapter(name, adapter)` 注册可信外部 Adapter，注册后会优先于 `dsh-native`。若宿主没有 `subagents` 服务且没有注册 Adapter，任务会失败，不会假装执行。工作流状态持久化在 `$DSH_HOME/forge/forge.db`。
 
-证据需求通过 `forge_plan` 的 `requiredEvidence` 声明；证据不足时 spec/build/check/review/deliver 阶段在 adapter 执行前失败并进入 `needs_replan`。用 `forge_evidence` 追加证据（`supersedes` 写新 revision）；被计划绑定的证据变化或过期时，后续受门禁阶段进入 `SPEC_STALE`。修正后使用 `forge_plan` 的 `replanOf + replanReason` 建新 revision，旧计划保留。
+证据需求通过 `forge_plan` 的 `requiredEvidence` 声明；证据不足时 spec/build/check/review/deliver 阶段在 adapter 执行前失败并进入 `needs_replan`。用 `forge_evidence` 追加证据（`supersedes` 写新 revision）；被计划绑定的证据变化或过期时，后续受门禁阶段进入 `SPEC_STALE`。修正后使用 `forge_plan` 的 `replanOf + replanReason` 建新 revision，旧计划保留。每次工具调用都会生成请求关联：工作流 `correlationId` 写入计划、任务、执行、产物、事件和报告；单次调用响应另带 `requestCorrelationId`。任务成功输出 artifact 封装 `inputs.evidenceBindingDigest / specRef / planRevision` 与 `output`，把结果绑定到输入证据版本和规格 revision。
 
 Craft 项目已有 `investigation/evidence.jsonl` 时，可用 `forge_evidence` 的 `action=import-craft` 并传 `projectId`/`workflowId` 与 `root` 导入；重复导入同一 id 会跳过。报告包含失败/阻塞项、证据来源与 limitations、已验证/未验证项和残余风险。
 

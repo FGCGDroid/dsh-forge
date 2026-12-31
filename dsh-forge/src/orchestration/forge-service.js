@@ -12,6 +12,7 @@
  */
 
 import { mkdirSync } from 'node:fs'
+import { randomUUID } from 'node:crypto'
 import { homedir } from 'node:os'
 import { dirname, isAbsolute, join, relative, resolve } from 'node:path'
 
@@ -28,6 +29,7 @@ const EVIDENCE_GATED_STAGES = new Set(['spec', 'build', 'check', 'review', 'deli
 
 const isObject = (value) => value !== null && typeof value === 'object' && !Array.isArray(value)
 const nonEmpty = (value) => typeof value === 'string' && value.trim() !== ''
+const requestId = (value) => nonEmpty(value) ? value.trim() : randomUUID()
 const stringArray = (value) => Array.isArray(value) && value.every((item) => nonEmpty(item))
 const messageOf = (error) => error instanceof Error ? error.message : String(error)
 
@@ -78,6 +80,7 @@ function renderWorkflowReport(report) {
     `- status: ${escapeCell(report.status)}`,
     `- mode: ${escapeCell(report.mode)}`,
     `- goal: ${escapeCell(report.goal)}`,
+    ...(report.correlationId ? [`- correlationId: ${escapeCell(report.correlationId)}`] : []),
     `- cancelRequested: ${report.cancelRequested}`,
     '',
     '| task | stage | role | state | attempts |',
@@ -199,7 +202,7 @@ export class ForgeService {
     return this.#store
   }
 
-  #recoverProject(store, project) {
+  #recoverProject(store, project, meta = {}) {
     const expired = store.recoverExpired(project)
     let checkpoint = null
     try { checkpoint = store.latestCheckpoint(project) } catch (error) {
@@ -207,9 +210,9 @@ export class ForgeService {
     }
     if (!checkpoint) return { expired, checkpoint: null }
     try {
-      const restored = store.restoreCheckpoint(project, checkpoint.id)
+      const restored = store.restoreCheckpoint(project, checkpoint.id, meta)
       if (restored.restoredTasks > 0 || restored.restoredDependencies > 0) {
-        const fresh = store.checkpoint(project)
+        const fresh = store.checkpoint(project, meta)
         return {
           expired,
           checkpoint: {
@@ -301,6 +304,7 @@ export class ForgeService {
       ...(record.plan.specRef ? { specRef: record.plan.specRef } : {}),
       acceptance: Array.isArray(record.plan.acceptance) ? [...record.plan.acceptance] : [],
       planRevision: record.plan.revision ?? 1,
+      ...(nonEmpty(record.plan.correlationId) ? { correlationId: record.plan.correlationId } : {}),
     }
   }
 
@@ -377,6 +381,7 @@ export class ForgeService {
       ...(record.plan.replanReason ? { replanReason: record.plan.replanReason } : {}),
       ...(record.plan.specRef ? { specRef: record.plan.specRef } : {}),
       ...(record.plan.evidenceBinding ? { evidenceBindingDigest: record.plan.evidenceBinding.digest } : {}),
+      ...(nonEmpty(record.plan.correlationId) ? { correlationId: record.plan.correlationId } : {}),
       status,
       active,
       cancelRequested: record.cancelRequested,
@@ -389,9 +394,10 @@ export class ForgeService {
   }
 
   /** Create, validate and persist a plan. Writes plan, tasks and workflow metadata. */
-  async plan(input = {}) {
+  async plan(input = {}, options = {}) {
     if (this.#closed) return this.#closedResult()
     if (!isObject(input)) return invalidArguments(['input must be an object'])
+    const correlationId = requestId(options?.correlationId)
     const errors = []
     if (!nonEmpty(input.goal)) errors.push('goal must be a non-empty string')
     if (!['rea', 'craft', 'hybrid'].includes(input.mode)) errors.push('mode must be one of rea, craft, hybrid')
@@ -445,6 +451,7 @@ export class ForgeService {
         requiredEvidence,
       })
       plan.maxAttempts = this.#maxAttempts
+      plan.correlationId = correlationId
       if (specRef) plan.specRef = specRef
       if (previous) {
         plan.revision = (previous.plan.revision ?? 1) + 1
@@ -461,12 +468,12 @@ export class ForgeService {
         project = existing.id
       } else {
         const name = nonEmpty(input.projectName) ? input.projectName.trim() : `forge: ${input.goal.trim().slice(0, 120)}`
-        project = store.createProject(name)
+        project = store.createProject(name, undefined, { correlationId })
       }
       plan.evidenceBinding = createEvidenceBinding({
         project, planId: plan.id, ledger: new EvidenceLedger(store), specRef,
       })
-      const submitted = submitPlan(store, project, plan)
+      const submitted = submitPlan(store, project, plan, { correlationId })
       if (previous) {
         store.event(previous.project, 'workflow.replanned', {
           fromWorkflowId: previous.workflowId,
@@ -474,7 +481,9 @@ export class ForgeService {
           revision: plan.revision,
           supersedes: plan.supersedes,
           reason: plan.replanReason,
-        }, { workflowId: plan.id, actor: 'planner', reason: plan.replanReason })
+        }, {
+          workflowId: plan.id, actor: 'planner', reason: plan.replanReason, correlationId,
+        })
       }
       store.recordWorkflow(project, {
         workflowId: plan.id,
@@ -488,6 +497,7 @@ export class ForgeService {
         ...(plan.previousWorkflowId ? { previousWorkflowId: plan.previousWorkflowId } : {}),
         ...(plan.specRef ? { specRef: plan.specRef } : {}),
         evidenceBindingDigest: plan.evidenceBinding.digest,
+        correlationId,
       })
       this.#workflows.set(plan.id, this.#newRecord({
         workflowId: plan.id,
@@ -496,7 +506,7 @@ export class ForgeService {
         plan,
         planHash: submitted.planHash,
       }))
-      store.checkpoint(project)
+      store.checkpoint(project, { correlationId, workflowId: plan.id })
       return {
         ok: true,
         workflowId: plan.id,
@@ -509,6 +519,7 @@ export class ForgeService {
         ...(plan.replanReason ? { replanReason: plan.replanReason } : {}),
         ...(plan.specRef ? { specRef: plan.specRef } : {}),
         evidenceBindingDigest: plan.evidenceBinding.digest,
+        correlationId,
         status: 'planned',
         taskCount: submitted.taskCount,
         tasks: plan.tasks.map((task) => ({
@@ -523,8 +534,9 @@ export class ForgeService {
     }
   }
 
-  async status(input = {}) {
+  async status(input = {}, options = {}) {
     if (this.#closed) return this.#closedResult()
+    const requestCorrelationId = requestId(options?.correlationId)
     const idInfo = readWorkflowId(input)
     if (idInfo.error) return invalidArguments([idInfo.error])
     const policy = decide({ action: 'workflow.read', capability: 'READ' })
@@ -534,9 +546,16 @@ export class ForgeService {
       if (!record) return { ok: false, error_code: 'WORKFLOW_NOT_FOUND', error: 'Workflow not found' }
       let recovery = null
       if (!(record.runPromise && !record.settled)) {
-        recovery = this.#recoverProject(this.#ensureStore(), record.project)
+        recovery = this.#recoverProject(this.#ensureStore(), record.project, {
+          correlationId: record.plan.correlationId,
+          workflowId: record.workflowId,
+        })
       }
-      return { ok: true, ...this.#summarize(record), ...(recovery ? { recovery } : {}) }
+      return {
+        ok: true, ...this.#summarize(record),
+        requestCorrelationId,
+        ...(recovery ? { recovery } : {}),
+      }
     } catch (error) {
       return { ok: false, error_code: 'STATUS_FAILED', error: safeMessage(error, this.#storePath) }
     }
@@ -544,6 +563,7 @@ export class ForgeService {
 
   async run(input = {}, options = {}) {
     if (this.#closed) return this.#closedResult()
+    const requestCorrelationId = requestId(options?.correlationId)
     const idInfo = readWorkflowId(input)
     if (idInfo.error) return invalidArguments([idInfo.error])
     const policy = decide({ action: 'workflow.run', capability: 'EXECUTE', scope: { workflowId: idInfo.id } })
@@ -560,6 +580,8 @@ export class ForgeService {
         ok: true,
         workflowId: record.workflowId,
         planId: record.planId,
+        correlationId: record.plan.correlationId ?? null,
+        requestCorrelationId,
         status: record.cancelRequested ? 'cancel_requested' : 'running',
         started: false,
         alreadyRunning: true,
@@ -586,7 +608,10 @@ export class ForgeService {
     } catch (error) {
       return { ok: false, error_code: 'STORE_UNAVAILABLE', error: safeMessage(error, this.#storePath) }
     }
-    this.#recoverProject(store, record.project)
+    this.#recoverProject(store, record.project, {
+      correlationId: record.plan.correlationId,
+      workflowId: record.workflowId,
+    })
     record.controller = new AbortController()
     record.parentAgent = parentAgent
     record.cancelRequested = false
@@ -645,6 +670,7 @@ export class ForgeService {
             parentAgent: record.parentAgent,
             getDependencyResults: (taskId) => store.getDependencyResults(record.project, taskId),
           },
+          requestCorrelationId,
         })
       } catch (error) {
         record.error = safeMessage(error, this.#storePath)
@@ -652,7 +678,10 @@ export class ForgeService {
         record.parentAgent = null
         record.settled = true
         try {
-          store.checkpoint(record.project)
+          store.checkpoint(record.project, {
+            correlationId: record.plan.correlationId,
+            workflowId: record.workflowId,
+          })
           record.checkpointError = null
         } catch (error) {
           record.checkpointError = safeMessage(error, this.#storePath)
@@ -663,13 +692,16 @@ export class ForgeService {
       ok: true,
       workflowId: record.workflowId,
       planId: record.planId,
+      correlationId: record.plan.correlationId ?? null,
+      requestCorrelationId,
       status: 'running',
       started: true,
     }
   }
 
-  async cancel(input = {}) {
+  async cancel(input = {}, options = {}) {
     if (this.#closed) return this.#closedResult()
+    const requestCorrelationId = requestId(options?.correlationId)
     const idInfo = readWorkflowId(input)
     if (idInfo.error) return invalidArguments([idInfo.error])
     const policy = decide({ action: 'workflow.cancel', capability: 'WRITE', scope: { workflowId: idInfo.id } })
@@ -693,6 +725,8 @@ export class ForgeService {
         ok: true,
         workflowId: record.workflowId,
         planId: record.planId,
+        correlationId: record.plan.correlationId ?? null,
+        requestCorrelationId,
         status: summary.status,
         cancelRequested: record.cancelRequested,
         requested: false,
@@ -707,6 +741,8 @@ export class ForgeService {
       ok: true,
       workflowId: record.workflowId,
       planId: record.planId,
+      correlationId: record.plan.correlationId ?? null,
+      requestCorrelationId,
       status: 'cancel_requested',
       cancelRequested: true,
       requested: true,
@@ -715,8 +751,9 @@ export class ForgeService {
     }
   }
 
-  async approve(input = {}) {
+  async approve(input = {}, options = {}) {
     if (this.#closed) return this.#closedResult()
+    const requestCorrelationId = requestId(options?.correlationId)
     if (!isObject(input)) return invalidArguments(['input must be an object'])
     const idInfo = readWorkflowId(input)
     if (idInfo.error) return invalidArguments([idInfo.error])
@@ -791,14 +828,17 @@ export class ForgeService {
       ok: failures.length === 0,
       workflowId: record.workflowId,
       planId: record.planId,
+      correlationId: record.plan.correlationId ?? null,
+      requestCorrelationId,
       approved,
       approvedCount: approved.length,
       ...(failures.length > 0 ? { failures } : {}),
     }
   }
 
-  async report(input = {}) {
+  async report(input = {}, options = {}) {
     if (this.#closed) return this.#closedResult()
+    const requestCorrelationId = requestId(options?.correlationId)
     if (!isObject(input)) return invalidArguments(['input must be an object'])
     const idInfo = readWorkflowId(input)
     if (idInfo.error) return invalidArguments([idInfo.error])
@@ -823,6 +863,7 @@ export class ForgeService {
       kind: 'forge.workflow.report',
       workflowId: summary.workflowId,
       planId: summary.planId,
+      correlationId: summary.correlationId ?? null,
       goal: summary.goal,
       mode: summary.mode,
       revision: summary.revision ?? 1,
@@ -920,6 +961,8 @@ export class ForgeService {
       ok: true,
       workflowId: summary.workflowId,
       planId: summary.planId,
+      correlationId: summary.correlationId ?? null,
+      requestCorrelationId,
       format,
       report,
       ...(format === 'markdown' ? { rendered: renderWorkflowReport(report) } : {}),
@@ -927,8 +970,9 @@ export class ForgeService {
   }
 
   /** Evidence ledger operations for workflow-backed evidence loops. */
-  async evidence(input = {}) {
+  async evidence(input = {}, options = {}) {
     if (this.#closed) return this.#closedResult()
+    const requestCorrelationId = requestId(options?.correlationId)
     if (!isObject(input)) return invalidArguments(['input must be an object'])
     const action = input.action
     if (!['append', 'list', 'search', 'verify', 'revisions', 'import-craft'].includes(action)) {
@@ -939,6 +983,8 @@ export class ForgeService {
       return { ok: false, error_code: 'STORE_UNAVAILABLE', error: safeMessage(error, this.#storePath) }
     }
     let project
+    let workflowId = null
+    let correlationId = requestCorrelationId
     if (input.workflowId !== undefined || input.planId !== undefined) {
       const idInfo = readWorkflowId(input)
       if (idInfo.error) return invalidArguments([idInfo.error])
@@ -948,6 +994,8 @@ export class ForgeService {
       }
       if (!record) return { ok: false, error_code: 'WORKFLOW_NOT_FOUND', error: 'Workflow not found' }
       project = record.project
+      workflowId = record.workflowId
+      correlationId = record.plan.correlationId ?? requestCorrelationId
     } else if (nonEmpty(input.projectId)) {
       if (!store.getProject(input.projectId)) return { ok: false, error_code: 'PROJECT_NOT_FOUND', error: 'Project not found' }
       project = input.projectId
@@ -955,6 +1003,10 @@ export class ForgeService {
       return invalidArguments(['workflowId, planId or projectId is required'])
     }
     const ledger = new EvidenceLedger(store)
+    const eventMeta = {
+      correlationId,
+      ...(workflowId ? { workflowId } : {}),
+    }
     try {
       if (action === 'append') {
         const policy = decide({ action: 'evidence.record', capability: 'WRITE', scope: { projectId: project } })
@@ -967,12 +1019,15 @@ export class ForgeService {
           }
           const content = typeof input.artifactContent === 'string'
             ? input.artifactContent : JSON.stringify(input.artifactContent)
-          artifactHash = store.putArtifact(project, content, nonEmpty(input.mediaType) ? input.mediaType : 'application/octet-stream')
+          artifactHash = store.putArtifact(project, content,
+            nonEmpty(input.mediaType) ? input.mediaType : 'application/octet-stream', eventMeta)
         }
         const visibility = input.visibility ?? 'internal-analysis'
         if (!VISIBILITIES.includes(visibility)) return invalidArguments(['invalid evidence visibility'])
-        const entry = ledger.append(project, { ...input.evidence, project_id: project }, { visibility, artifactHash })
-        return { ok: true, evidence: entry }
+        const entry = ledger.append(project, { ...input.evidence, project_id: project }, {
+          visibility, artifactHash, ...eventMeta,
+        })
+        return { ok: true, evidence: entry, correlationId, requestCorrelationId }
       }
       if (action === 'verify') {
         const policy = decide({ action: 'evidence.record', capability: 'WRITE', scope: { projectId: project } })
@@ -981,8 +1036,11 @@ export class ForgeService {
             !nonEmpty(input.verifier) || !['confirmed', 'rejected'].includes(input.result)) {
           return invalidArguments(['evidenceId, supportingId, verifier and result(confirmed|rejected) are required'])
         }
-        const id = ledger.verify(project, input.evidenceId, input.supportingId, input.verifier, input.result)
-        return { ok: true, verificationId: id, evidence: ledger.get(project, input.evidenceId) }
+        const id = ledger.verify(project, input.evidenceId, input.supportingId, input.verifier, input.result, eventMeta)
+        return {
+          ok: true, verificationId: id, evidence: ledger.get(project, input.evidenceId),
+          correlationId, requestCorrelationId,
+        }
       }
       if (action === 'import-craft') {
         const policy = decide({ action: 'evidence.record', capability: 'WRITE', scope: { projectId: project } })
@@ -999,10 +1057,10 @@ export class ForgeService {
             error: 'Craft evidence root is outside the configured allowed import roots',
           }
         }
-        const result = await importCraftEvidence({ project, root: rootReal, store, ledger })
+        const result = await importCraftEvidence({ project, root: rootReal, store, ledger, meta: eventMeta })
         return result.ok
-          ? { ok: true, ...result }
-          : { ok: false, error_code: 'CRAFT_EVIDENCE_IMPORT_FAILED', ...result }
+          ? { ok: true, ...result, correlationId, requestCorrelationId }
+          : { ok: false, error_code: 'CRAFT_EVIDENCE_IMPORT_FAILED', ...result, correlationId, requestCorrelationId }
       }
       const policy = decide({ action: 'evidence.read', capability: 'READ' })
       if (policy.decision !== 'ALLOW') return { ok: false, error_code: policy.reason_code, decision: policy }
@@ -1013,20 +1071,23 @@ export class ForgeService {
         const items = ledger.list(project, {
           status: input.status, visibility: input.visibility, taskId: input.taskId, limit: input.limit ?? 1000,
         })
-        return { ok: true, items, count: items.length }
+        return { ok: true, items, count: items.length, correlationId, requestCorrelationId }
       }
       if (action === 'search') {
         const items = ledger.search(project, input.query, {
           ...(input.limit !== undefined ? { limit: input.limit } : {}),
           ...(input.visibility !== undefined ? { visibility: input.visibility } : {}),
         })
-        return { ok: true, items, count: items.length }
+        return { ok: true, items, count: items.length, correlationId, requestCorrelationId }
       }
       if (!nonEmpty(input.evidenceId)) return invalidArguments(['evidenceId is required'])
       const items = ledger.revisions(project, input.evidenceId)
-      return { ok: true, items, count: items.length }
+      return { ok: true, items, count: items.length, correlationId, requestCorrelationId }
     } catch (error) {
-      return { ok: false, error_code: 'EVIDENCE_FAILED', error: safeMessage(error, this.#storePath) }
+      return {
+        ok: false, error_code: 'EVIDENCE_FAILED', error: safeMessage(error, this.#storePath),
+        correlationId, requestCorrelationId,
+      }
     }
   }
 

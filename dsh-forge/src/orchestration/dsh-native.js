@@ -43,6 +43,10 @@ function dependencyText(result) {
     try {
       const value = JSON.parse(raw)
       if (typeof value?.text === 'string') return value.text
+      if (value?.kind === 'forge.task.output' && value.output !== undefined) {
+        if (typeof value.output?.text === 'string') return value.output.text
+        return typeof value.output === 'string' ? value.output : JSON.stringify(value.output)
+      }
     } catch { /* keep the raw artifact text */ }
   }
   return raw

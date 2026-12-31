@@ -1,5 +1,32 @@
 # 发布说明
 
+## v1.4.1 — 2026-12-31
+
+**补齐方案的可观测性与输出绑定：请求级 correlationId 贯穿全链路，Craft/任务输出 artifact 绑定输入证据版本与规格 revision。**
+
+### 变更
+
+- **请求关联全链路**：每个编排工具调用生成请求关联 ID。`forge_plan` 生成工作流 `correlationId` 并写入计划 artifact、任务状态、`workflow.created`、`tasks.added` 与 checkpoint；`forge_run` 为每次调用生成 `requestCorrelationId` 传给 Runtime execution，工作流关联沿用计划 ID；`forge_status`、`forge_report`、`forge_approve`、`forge_cancel`、`forge_evidence` 的响应带 `correlationId` 与 `requestCorrelationId`。
+- **事件自动关联**：`ForgeStore.event` 在显式值缺失时从任务状态（`task_state.correlationId`）或最近的工作流记录回溯 `correlationId`，因此 `artifact.registered`、`task.verified`、任务领取/完成/阻塞/重试等事件无需逐处传参也能带同一关联 ID；证据 append/verify、Craft 导入、检查点创建/恢复均显式写入关联 ID。`createProject`、`putArtifact`、`checkpoint`、`restoreCheckpoint` 增加可选 `meta`。
+- **输出绑定封装**：任务存在输入绑定时，输出 artifact 以 `{ schema_version, kind: 'forge.task.output', correlationId, inputs: { evidenceBindingDigest, specRef, planRevision }, output }` 封装；任务状态与 `task.finished` 事件保留 `inputs`。DSH 原生依赖读取会解开 `output`（`text` 仍作为内容）；无绑定的直接 Runtime 调用保持原始输出 JSON。
+- **Craft 输出绑定**：Craft/证据门禁阶段的任务输出因此绑定输入证据摘要、规格引用与计划 revision；`forge_report` 的 JSON 和 Markdown 带工作流 `correlationId`。Craft 证据桥保持 revision、父级顺序与 `importRoots` 白名单。
+- **测试**：新增/扩展集成与单元测试，覆盖工具入口关联链（计划、审批、运行、完成、状态、报告、事件）、Runtime execution 的 `correlationId / requestCorrelationId`、输出 artifact 封装、Craft 导入事件关联、DSH 依赖解析封装。
+
+### 验证
+
+- `npm.cmd run check`：**392/392** 通过。
+- `node tests/real-dsh/smoke.mjs`、`node tests/real-dsh/plugin-smoke.mjs`、`node scripts/secret-scan.mjs` 通过。
+- GitHub Actions 覆盖 Windows/Ubuntu Node 22/24 与真实容器作业。
+
+### 升级说明
+
+- 从 1.4.0 升级：安装 `dsh-forge-1.4.1.tgz` 并重新加载 bundle patch；SQLite schema 仍为 4，无数据迁移。旧计划没有 `correlationId`，其事件退回任务 ID/工作流 ID 关联；新计划启用请求关联。
+- 外部消费任务输出 artifact 的代码若面对 `kind === 'forge.task.output'`，应读取 `output`；`inputs` 用于核验证据/规格绑定。旧的无绑定输出格式不变。
+
+### 制品
+
+- `dsh-forge-1.4.1.tgz`（SHA-256：`8feef3faa60dad046d26c4b1165a20b340ec18a3e5852f7a76001879a6e9d793`）与 `dsh-forge-1.4.1.tgz.sha256`。
+
 ## v1.4.0 — 2026-12-31
 
 **完成 v1.3.0 后剩余的架构闭环：事件一致性、当前 checkpoint 恢复、任务预算字段、交付报告完整性、Craft 证据桥、Runtime 适配器生命周期和容器内容策略。**

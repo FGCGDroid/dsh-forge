@@ -28,6 +28,7 @@ import {
   run,
   task,
 } from './src/core/schema.js'
+import { randomUUID } from 'node:crypto'
 import { createTaskState, isTerminal, recoverable, recordRun, transition } from './src/core/task.js'
 import { DECISIONS, POLICY_ID, REGISTRY, decide, verifyApproval } from './src/security/policy.js'
 import { PLANNED_ADAPTERS, createRegistry, validateManifest } from './src/adapters/registry.js'
@@ -288,7 +289,7 @@ export function orchestrationToolDefinitions(service) {
       },
       output: output(),
       async execute(args) {
-        return call(() => service.plan(args ?? {}))
+        return call(() => service.plan(args ?? {}, { correlationId: randomUUID() }))
       },
     },
     {
@@ -304,7 +305,9 @@ export function orchestrationToolDefinitions(service) {
       },
       output: output(),
       async execute(args, exec) {
-        return call(() => service.run(args ?? {}, { parentAgent: exec?.agent }))
+        return call(() => service.run(args ?? {}, {
+          parentAgent: exec?.agent, correlationId: randomUUID(),
+        }))
       },
     },
     {
@@ -317,7 +320,7 @@ export function orchestrationToolDefinitions(service) {
       },
       output: output(),
       async execute(args) {
-        return call(() => service.status(args ?? {}))
+        return call(() => service.status(args ?? {}, { correlationId: randomUUID() }))
       },
     },
     {
@@ -336,7 +339,7 @@ export function orchestrationToolDefinitions(service) {
       },
       output: output(),
       async execute(args) {
-        return call(() => service.approve(args ?? {}))
+        return call(() => service.approve(args ?? {}, { correlationId: randomUUID() }))
       },
     },
     {
@@ -351,7 +354,7 @@ export function orchestrationToolDefinitions(service) {
       },
       output: output(),
       async execute(args) {
-        return call(() => service.cancel(args ?? {}))
+        return call(() => service.cancel(args ?? {}, { correlationId: randomUUID() }))
       },
     },
     {
@@ -367,7 +370,7 @@ export function orchestrationToolDefinitions(service) {
       },
       output: output(),
       async execute(args) {
-        return call(() => service.report(args ?? {}))
+        return call(() => service.report(args ?? {}, { correlationId: randomUUID() }))
       },
     },
     {
@@ -402,7 +405,7 @@ export function orchestrationToolDefinitions(service) {
       },
       output: output(),
       async execute(args) {
-        return call(() => service.evidence(args ?? {}))
+        return call(() => service.evidence(args ?? {}, { correlationId: randomUUID() }))
       },
     },
   ]

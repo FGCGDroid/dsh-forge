@@ -106,6 +106,22 @@ export class ForgeStore {
         FROM tasks WHERE project_id=? AND id=?`).get(project, taskId)
       workflowId = row?.workflowId ?? null
     }
+    // Request correlation: prefer an explicit caller value, then the persisted
+    // task/workflow context, so artifact, evidence, checkpoint and task events
+    // that belong to a workflow carry the originating request id.
+    let correlationId = meta.correlationId ?? base.correlationId ?? base.runId ?? null
+    if (correlationId === null && typeof taskId === 'string') {
+      const row = this.db.prepare(`SELECT json_extract(task_state,'$.correlationId') AS correlationId
+        FROM tasks WHERE project_id=? AND id=?`).get(project, taskId)
+      correlationId = row?.correlationId ?? null
+    }
+    if (correlationId === null && typeof workflowId === 'string') {
+      const row = this.db.prepare(`SELECT json_extract(payload,'$.correlationId') AS correlationId
+        FROM events WHERE project_id=? AND type='workflow.created'
+          AND json_extract(payload,'$.workflowId')=? ORDER BY seq DESC LIMIT 1`).get(project, workflowId)
+      correlationId = row?.correlationId ?? null
+    }
+    if (correlationId === null && (isTaskEvent || type === 'workflow.created')) correlationId = base.id ?? null
     const transitions = {
       'task.claimed': ['READY', 'RUNNING'],
       'task.retry_ready': ['RETRY_WAIT', 'READY'],
@@ -132,18 +148,18 @@ export class ForgeStore {
       timestamp: new Date(createdAt).toISOString(),
       actor: meta.actor ?? base.actor ?? 'system',
       reason: meta.reason ?? base.reason ?? null,
-      correlationId: meta.correlationId ?? base.correlationId ?? base.runId ?? base.id ?? null,
+      correlationId,
       ...(taskIds ? { taskIds: [...taskIds] } : {}),
     }
     this.db.prepare('INSERT INTO events(project_id,type,payload,created_at) VALUES(?,?,?,?)')
       .run(project, type, JSON.stringify(envelope), createdAt)
   }
 
-  createProject(name, id = randomUUID()) {
+  createProject(name, id = randomUUID(), meta = {}) {
     requireText(name, 'name'); requireText(id, 'id')
     return this.transaction(() => {
       this.db.prepare('INSERT INTO projects(id,name) VALUES(?,?)').run(id, name)
-      this.event(id, 'project.created', { id, name })
+      this.event(id, 'project.created', { id, name }, meta)
       return id
     })
   }
@@ -194,11 +210,16 @@ export class ForgeStore {
           ...state,
           ...(typeof meta.workflowId === 'string' ? { workflowId: meta.workflowId } : {}),
           ...(Number.isSafeInteger(meta.maxAttempts) ? { maxAttempts: meta.maxAttempts } : {}),
+          ...(typeof meta.correlationId === 'string' && meta.correlationId.trim() !== ''
+            ? { correlationId: meta.correlationId } : {}),
         }))
       }
       const link = this.db.prepare('INSERT INTO dependencies(task_id,dependency_id) VALUES(?,?)')
       for (const [id, deps] of batch) for (const dep of deps) link.run(id, dep)
-      this.event(project, 'tasks.added', tasks.map(t => t.id), { workflowId: meta.workflowId })
+      this.event(project, 'tasks.added', tasks.map(t => t.id), {
+        workflowId: meta.workflowId,
+        ...(typeof meta.correlationId === 'string' ? { correlationId: meta.correlationId } : {}),
+      })
     })
   }
 
@@ -236,9 +257,14 @@ export class ForgeStore {
       this.db.prepare("UPDATE tasks SET state='running',attempts=attempts+1,lease_token=?,lease_until=?,task_state=? WHERE id=?")
         .run(token, until, JSON.stringify(state), task.id)
       this.event(project, 'task.claimed', { id: task.id, attempt: task.attempts + 1, runId }, {
-        fromState: 'READY', toState: 'RUNNING', actor: 'runtime', correlationId: runId,
+        fromState: 'READY', toState: 'RUNNING', actor: 'runtime',
+        correlationId: parsed.correlationId ?? runId,
       })
-      return { id: task.id, title: task.title, token, until, runId, attempt: task.attempts + 1 }
+      return {
+        id: task.id, title: task.title, token, until, runId, attempt: task.attempts + 1,
+        ...(typeof parsed.correlationId === 'string' ? { correlationId: parsed.correlationId } : {}),
+        ...(typeof parsed.workflowId === 'string' ? { workflowId: parsed.workflowId } : {}),
+      }
     })
   }
 
@@ -411,7 +437,7 @@ export class ForgeStore {
         } = next
         next = cleanSuccess
       }
-      const correlationId = next.runs.at(-1)?.id ?? null
+      const correlationId = next.correlationId ?? next.runs.at(-1)?.id ?? null
       if (success && options?.verification) {
         next = { ...next, verification: { ...options.verification } }
       }
@@ -699,13 +725,13 @@ export class ForgeStore {
     })
   }
 
-  putArtifact(project, content, mediaType = 'application/octet-stream') {
+  putArtifact(project, content, mediaType = 'application/octet-stream', meta = {}) {
     requireText(mediaType, 'mediaType')
     const bytes = Buffer.from(content), digest = hash(bytes)
     return this.transaction(() => {
       this.db.prepare('INSERT OR IGNORE INTO artifacts(project_id,hash,media_type,content) VALUES(?,?,?,?)')
         .run(project, digest, mediaType, bytes)
-      this.event(project, 'artifact.registered', { hash: digest, size: bytes.length })
+      this.event(project, 'artifact.registered', { hash: digest, size: bytes.length }, meta)
       return digest
     })
   }
@@ -770,14 +796,14 @@ export class ForgeStore {
     })
   }
 
-  checkpoint(project) {
+  checkpoint(project, meta = {}) {
     return this.transaction(() => {
       if (!this.db.prepare('SELECT id FROM projects WHERE id=?').get(project)) throw new Error('Unknown project')
       const createdAt = Date.now()
       const id = randomUUID()
       // Record the checkpoint event before snapshotting so a freshly created
       // checkpoint is immediately current and never stale against its own event.
-      this.event(project, 'checkpoint.created', { id })
+      this.event(project, 'checkpoint.created', { id }, meta)
       const eventSeq = this.db.prepare('SELECT COALESCE(MAX(seq),0) AS seq FROM events WHERE project_id=?').get(project).seq
       const snapshot = {
         dbVersion: 4,
@@ -800,9 +826,14 @@ export class ForgeStore {
         verifications: this.db.prepare('SELECT id FROM evidence_verifications WHERE project_id=? ORDER BY id').all(project),
         workflows: this.db.prepare(`SELECT json_extract(payload,'$.workflowId') AS workflowId,
           json_extract(payload,'$.planId') AS planId,
-          json_extract(payload,'$.revision') AS revision
+          json_extract(payload,'$.revision') AS revision,
+          json_extract(payload,'$.correlationId') AS correlationId
           FROM events WHERE project_id=? AND type='workflow.created' ORDER BY seq`).all(project)
-          .map((row) => ({ workflowId: row.workflowId, planId: row.planId, revision: row.revision ?? 1 })),
+          .map((row) => ({
+            workflowId: row.workflowId, planId: row.planId, revision: row.revision ?? 1,
+            ...(row.correlationId ? { correlationId: row.correlationId } : {}),
+          })),
+        ...(typeof meta.correlationId === 'string' ? { correlationId: meta.correlationId } : {}),
         eventSeq,
       }
       this.db.prepare('INSERT INTO checkpoints VALUES(?,?,?,?,?)').run(id, project, 1, JSON.stringify(snapshot), createdAt)
@@ -837,7 +868,7 @@ export class ForgeStore {
    * their live lease and are never rewritten. Missing artifact/evidence
    * content is reported as an explicit restore failure.
    */
-  restoreCheckpoint(project, id, { dryRun = false } = {}) {
+  restoreCheckpoint(project, id, { dryRun = false, correlationId, workflowId } = {}) {
     return this.transaction(() => {
       const checkpoint = this.verifyCheckpoint(project, id)
       const snapshot = checkpoint.snapshot
@@ -900,6 +931,8 @@ export class ForgeStore {
         if (restoredTasks > 0 || restoredDependencies > 0) {
           this.event(project, 'checkpoint.restored', { id, restoredTasks, restoredDependencies, skippedRunning }, {
             actor: 'host', reason: 'Checkpoint consistency restore',
+            ...(typeof correlationId === 'string' ? { correlationId } : {}),
+            ...(typeof workflowId === 'string' ? { workflowId } : {}),
           })
         }
       }

@@ -35,6 +35,22 @@ test('buildDshNativePrompt 包含任务与依赖摘要，并对超长依赖有�
   assert.match(huge, /truncated/)
 })
 
+test('buildDshNativePrompt 能读取带输入证据绑定的 forge.task.output 封装', () => {
+  const prompt = buildDshNativePrompt(task, [{
+    taskId: 'wf:build',
+    hash: 'c'.repeat(64),
+    mediaType: 'application/json',
+    content: Buffer.from(JSON.stringify({
+      schema_version: '1.0', kind: 'forge.task.output', correlationId: 'req-1',
+      inputs: { evidenceBindingDigest: 'd'.repeat(64), planRevision: 2 },
+      output: { kind: 'dsh-native.result', text: 'bound dependency result' },
+    })),
+  }])
+  assert.match(prompt, /bound dependency result/)
+  assert.match(prompt, /UNTRUSTED_DATA trust="untrusted"/)
+  assert.doesNotMatch(prompt, /dddddddddddddddd/)
+})
+
 test('normalizeDshNativeResult 只接受真实完成且带文本的结果', () => {
   const value = normalizeDshNativeResult({
     stopReason: 'completed',

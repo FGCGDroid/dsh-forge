@@ -42,13 +42,17 @@ export function planGoal({ goal, mode, constraints = [], acceptance, maxTasks = 
 }
 
 /** Validate, then persist the plan as an artifact and register its tasks. */
-export function submitPlan(store, project, plan) {
+export function submitPlan(store, project, plan, meta = {}) {
   const validation = validatePlan(plan)
   if (!validation.valid) throw new PlanValidationError(validation.errors, plan)
-  const hash = store.putArtifact(project, JSON.stringify(plan), 'application/json')
+  const correlationId = typeof meta.correlationId === 'string' && meta.correlationId.trim() !== ''
+    ? meta.correlationId : (typeof plan.correlationId === 'string' ? plan.correlationId : undefined)
+  const hash = store.putArtifact(project, JSON.stringify(plan), 'application/json',
+    correlationId ? { correlationId, workflowId: plan.id } : { workflowId: plan.id })
   store.addTasks(project, plan.tasks, {
     workflowId: plan.id,
     ...(Number.isSafeInteger(plan.maxAttempts) ? { maxAttempts: plan.maxAttempts } : {}),
+    ...(correlationId ? { correlationId } : {}),
   })
   return { planHash: hash, taskCount: plan.tasks.length }
 }

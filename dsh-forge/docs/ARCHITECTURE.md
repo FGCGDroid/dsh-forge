@@ -93,3 +93,4 @@ preset forge（order 30）
 - 无后台进程、无端口监听、无定时任务。
 - 编排工作流默认持久化到 `$DSH_HOME/forge/forge.db`；数据库在首个工作流工具调用时惰性打开，卸载时等待活动执行落盘后关闭。
 - Runtime 执行前调用 Adapter `healthCheck`，验证后可由宿主注入 `independentVerify`；`collectArtifacts` 额外产物与任务完成同事务登记，`shutdownAll` 的清理结果写入可观测报告并可追加到事件审计。
+- 可观测关联：工具入口为每次调用生成请求关联 ID；`forge_plan` 把工作流 `correlationId` 持久化到计划、任务状态与 `workflow.created`，Runtime execution 同时携带工作流关联与本次调用的 `requestCorrelationId`；artifact、evidence、checkpoint 事件从任务/工作流上下文回溯该 ID，报告输出同一 ID。任务输出 artifact 在存在绑定时封装为 `forge.task.output`，其中 `inputs` 固定输入证据摘要、规格引用与计划 revision。

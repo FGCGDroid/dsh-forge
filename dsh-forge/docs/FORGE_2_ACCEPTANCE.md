@@ -1,6 +1,6 @@
 # FORGE 2.0 架构验收记录
 
-本记录对应用户提供的 FORGE 2.0 架构方案，当前对应仓库 v1.4.0（2026-12-31）。各项以可运行代码和测试为依据。外部服务和部署环境需要单独验收。
+本记录对应用户提供的 FORGE 2.0 架构方案，当前对应仓库 v1.4.1（2026-12-31）。各项以可运行代码和测试为依据。外部服务和部署环境需要单独验收。
 
 | 范围 | 当前实现 | 验证与剩余工作 |
 |---|---|---|
@@ -11,7 +11,7 @@
 | P4 Craft | 已迁入流程 | 需求、规格、计划、门禁和工作区检查有回归测试；Ubuntu CI 使用真实容器验证隔离，部署机器仍需单独验收 |
 | P5 Hybrid | 已实现受控交接 | 证据来源递归检查，依赖产物经宿主筛选后传递；真实项目需验证完整交付 |
 | P6 适配器 | 已实现基础执行层与 `dsh-native` | 注册、注销、版本、健康检查、输入输出校验、授权、审计、超时和并发有测试；默认执行器为 DSH 原生托管子智能体，外部 Adapter 可按 role 覆盖；各外部工具需部署对应提供器 |
-| P7 质量 | 持续验证 | 当前本地全量 391 项测试通过；事件信封、checkpoint 自动校验/恢复、任务预算持久化、报告失败项与证据来源、Craft 证据桥 revision、输出输入绑定、Runtime healthCheck/collectArtifacts/shutdown 审计、容器二次授权/内容策略/产物交接、审批扩展绑定与 nonce 消费已覆盖；CI 覆盖 Windows、Ubuntu 和真实容器测试；真实模型、外部分析服务、目标部署环境和长时间压力测试仍需验收 |
+| P7 质量 | 持续验证 | 当前本地全量 392 项测试通过；事件信封与请求 correlationId 全链路（计划/任务/执行/产物/证据/报告）、任务输出 artifact 的输入证据与规格绑定封装、checkpoint 自动校验/恢复、任务预算持久化、报告失败项与证据来源、Craft 证据桥 revision、Runtime healthCheck/collectArtifacts/shutdown 审计、容器二次授权/内容策略/产物交接、审批扩展绑定与 nonce 消费已覆盖；CI 覆盖 Windows、Ubuntu 和真实容器测试；真实模型、外部分析服务、目标部署环境和长时间压力测试仍需验收 |
 
 ## 发布条件
 
@@ -19,4 +19,4 @@
 
 ## 测试入口
 
-运行 `npm run check` 执行核心测试（当前 391/391）。安装 `tests/real-dsh` 的固定依赖后运行 `tests/real-dsh/smoke.mjs` 与 `tests/real-dsh/plugin-smoke.mjs` 验证真实 DSH 生命周期与工具入口；DSH 原生调度另由单元/集成测试及安装中的 DSH 0.4.1-alpha.1 真实 `SubagentRuntime` 宿主级冒烟验证。容器测试步骤见 [隔离构建](CONTAINER_BUILD.md)。仍明确保留的边界：未实现完整事件重放/历史 checkpoint 回滚（仅当前 checkpoint 的一致性恢复）；未默认注册容器 Adapter；非幂等 Adapter 不自动重试，幂等/补偿由 Adapter 和宿主负责；真实模型、外部 REA 服务与目标机器 Docker 验收需单独完成。
+运行 `npm run check` 执行核心测试（当前 392/392）。安装 `tests/real-dsh` 的固定依赖后运行 `tests/real-dsh/smoke.mjs` 与 `tests/real-dsh/plugin-smoke.mjs` 验证真实 DSH 生命周期与工具入口；DSH 原生调度另由单元/集成测试及安装中的 DSH 0.4.1-alpha.1 真实 `SubagentRuntime` 宿主级冒烟验证。容器测试步骤见 [隔离构建](CONTAINER_BUILD.md)。仍明确保留的边界：未实现完整事件重放/历史 checkpoint 回滚（仅当前 checkpoint 的一致性恢复）；`correlationId` 是应用层可观测关联，不是跨进程分布式追踪；未默认注册容器 Adapter；非幂等 Adapter 不自动重试，幂等/补偿由 Adapter 和宿主负责；真实模型、外部 REA 服务与目标机器 Docker 验收需单独完成。

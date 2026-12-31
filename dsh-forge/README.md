@@ -35,13 +35,15 @@ DSH 测试使用固定版本的真实 Agent 和本地模拟模型响应，无需
 
 DSH 工具入口（均由同一个 `ForgeService` 实例处理，旧 `forge` 工具保留兼容）：
 
-- `forge_plan`：生成并校验计划，持久化计划、任务与工作流元数据（`workflowId = planId`）；支持 `requiredEvidence`、`specRef`、`replanOf` 与 `replanReason`，新 revision 不会覆盖旧计划。执行时把证据绑定摘要、规格引用和计划 revision 带入任务输入绑定。
-- `forge_run`：启动统一 Runtime，立即返回 `workflowId / planId / running`；宿主提供 `subagents` 服务时默认由当前 DSH 会话下的托管子智能体执行（`adapterName=dsh-native`）。研究/规划、审查、证据分析角色使用只读预设（默认 `forge-readonly`），其他角色沿用当前预设；依赖结果明确标为不可信数据。宿主按 `role` 注册的外部 Adapter 优先；每次任务执行仍需审批。声明非幂等的 Adapter 不会被自动重试。
-- `forge_status`：按 `workflowId` 或 `planId` 查询持久化状态与任务状态。
+- `forge_plan`：生成并校验计划，持久化计划、任务与工作流元数据（`workflowId = planId`）；支持 `requiredEvidence`、`specRef`、`replanOf` 与 `replanReason`，新 revision 不会覆盖旧计划。每次请求生成 `correlationId` 并写入计划、任务状态与工作流记录；执行时把证据绑定摘要、规格引用和计划 revision 带入任务输入绑定。
+- `forge_run`：启动统一 Runtime，立即返回 `workflowId / planId / correlationId / requestCorrelationId / running`；宿主提供 `subagents` 服务时默认由当前 DSH 会话下的托管子智能体执行（`adapterName=dsh-native`）。研究/规划、审查、证据分析角色使用只读预设（默认 `forge-readonly`），其他角色沿用当前预设；依赖结果明确标为不可信数据。宿主按 `role` 注册的外部 Adapter 优先；每次任务执行仍需审批。声明非幂等的 Adapter 不会被自动重试。
+- `forge_status`：按 `workflowId` 或 `planId` 查询持久化状态与任务状态，返回工作流 `correlationId` 与本次请求的 `requestCorrelationId`。
 - `forge_approve`：为工作流的 adapter 执行签发限时、绑定 `project / taskId / taskHash / adapterName / attempt` 的审批；DSH 宿主在 `tools/pre-execute` 上要求用户确认后才会执行该工具，一次审批只消费一次。模型面旧 `forge` 的 `policy kind=grant` 已拒绝签发。
 - `forge_cancel`：向活动 Runtime 发出取消请求，返回 `cancel_requested` 且 `terminated:false`；实际停止状态以 `forge_status` 为准。
-- `forge_report`：输出任务状态、失败/阻塞项、证据与可信等级统计、证据来源（含 limitations）、规格/证据绑定漂移、已验证/未验证任务及残余风险；不替代独立验证、证据台账校验或产物审计。宿主可在 `ForgeService` 注入 `independentVerify`，未注入时报告如实列为未验证。
+- `forge_report`：输出任务状态、失败/阻塞项、证据与可信等级统计、证据来源（含 limitations）、规格/证据绑定漂移、已验证/未验证任务及残余风险，并在 JSON 与 Markdown 中带 `correlationId`；不替代独立验证、证据台账校验或产物审计。宿主可在 `ForgeService` 注入 `independentVerify`，未注入时报告如实列为未验证。
 - `forge_evidence`：追加证据、写入 supersedes revision、查询/检索/修订历史，并用独立支持证据验证；`import-craft` 可在 `importRoots` 允许目录内把 Craft 文件证据桥接到 SQLite（同 id 内容变化生成新 revision）；证据不足会使受门禁阶段停为 `needs_replan`，被绑定证据变化或过期会停为 `SPEC_STALE`。
+
+任务输出 artifact 在存在输入绑定时以 `{ schema_version, kind: 'forge.task.output', correlationId, inputs: { evidenceBindingDigest, specRef, planRevision }, output }` 封装，把结果绑定到输入证据版本和规格 revision；DSH 原生依赖读取会解开 `output`，外部消费方应读取这一封装（旧的无绑定输出保持原始 JSON）。
 
 工作流默认持久化到 `$DSH_HOME/forge/forge.db`（可用 `DSH_FORGE_DB` 或插件配置 `dbPath` 覆盖）。插件加载只注册服务、工具与原生 Adapter，不打开数据库、不自动执行任务；卸载时停止领取新任务、请求取消活动执行并等待其落盘后关闭连接。若宿主没有 `subagents` 服务，则仍使用宿主显式注册的外部 Adapter，不会假装任务已执行。
 
