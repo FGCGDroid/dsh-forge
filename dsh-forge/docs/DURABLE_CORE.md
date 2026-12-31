@@ -27,13 +27,13 @@ try {
 
 `dsh-forge/runtime` 导出 `AdapterRegistry`、`runReadyTasks` 和 `createPolicyAuthorizer`。调用方注册可信的 `execute` 和 `verify` 函数，提供 `selectAdapter` 和 `authorize`。授权缺失或不通过时不会执行。`createPolicyAuthorizer` 可从调用方提供的可信审批存储查找审批，审批范围绑定项目、任务、适配器和尝试次数。
 
-`dsh-forge/planner` 生成 REA、Craft 或 Hybrid 阶段计划。`dsh-forge/dsh-workflow` 的 `runDshPlan` 使用宿主的 `agents.create`、`followup`、`whenIdle` 和 `dispose`。调用方必须提供角色权限配置、结果采集、验证和授权函数。宿主 API 参考 [DSH Agent 文档](https://github.com/deepseek-ai/deepseek-harness/blob/master/packages/core/agent/README.md)。
+`dsh-forge/planner` 生成 REA、Craft 或 Hybrid 阶段计划。`dsh-forge/dsh-workflow` 的 `runDshPlan` 使用宿主的 `agents.create`、`followup`、`whenIdle` 和 `dispose`。调用方必须提供角色权限配置、输入筛选、结果采集、验证和授权函数。输入筛选函数接收直接依赖的产物，由可信宿主决定哪些内容可以交给下一阶段。宿主 API 参考 [DSH Agent 文档](https://github.com/deepseek-ai/deepseek-harness/blob/master/packages/core/agent/README.md)。
 
 ## 边界
 
 - 调度器支持超时和取消信号。外部进程是否停止取决于执行器是否响应信号。尚无进程隔离、模型额度预算或自动重试。不要注册不可信执行器。
 - 策略回调和审批存储必须由可信宿主控制。此处的审批摘要本身不提供身份认证或一次性消费。
-- 产物以内容哈希存入 SQLite，登记和任务完成分别提交。崩溃可能留下未关联产物。
+- 调度器将结果产物登记和任务完成放在同一事务。单独调用 `putArtifact` 仍可登记尚未关联任务的产物。
 - 数据库保留 `src/core/task.js` 的状态迁移历史。暂停和取消会撤销租约，宿主仍需停止实际执行体。
 - 文件访问经过应用层检查。操作系统级进程与文件隔离、REA 外部分析服务及真实模型端到端验证仍待完成。
 

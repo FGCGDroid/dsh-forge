@@ -9,6 +9,9 @@ import { SystemPrompt } from '@deepseek-ai/dsh-system-prompt'
 import { ToolsService } from '@deepseek-ai/dsh-tools'
 import { createDshAgentExecutor } from '../../src/orchestration/dsh-agent.js'
 import { createDshReaProvider } from '../../src/adapters/dsh-rea.js'
+import { ForgeStore } from '../../src/core/durable-store.js'
+import { planGoal, submitPlan } from '../../src/orchestration/planner.js'
+import { runDshPlan } from '../../src/orchestration/dsh-workflow.js'
 
 class MemoryData extends SessionDataService {
   async createData(header) {
@@ -21,7 +24,7 @@ try {
   for (const plugin of [MemoryData, SessionProjectionRegistry, SessionStore, AgentRegistry, SystemPrompt, ToolsService]) {
     await ctx.plugin(plugin)
   }
-  // The empty registry and local stream keep this test independent of credentials and external services.
+  // The local registry and stream keep this test independent of credentials and external services.
   let source
   ctx.tools.setRoot({
     get(name, scope) { return source?.get(name, scope) },
@@ -70,6 +73,28 @@ try {
   const result = await executor.execute({ title: 'Check compatibility' })
   assert.equal(await executor.verify(result), true)
   assert.equal(ctx.agents.list().length, 0)
+  const store = new ForgeStore(':memory:')
+  try {
+    const project = store.createProject('compatibility')
+    const plan = planGoal({ goal: 'Local test', mode: 'hybrid', acceptance: ['Check output'] })
+    submitPlan(store, project, plan)
+    let handoffs = 0
+    const runs = await runDshPlan({
+      store, project, plan, agents: ctx.agents, agentOptions: { provider: 'test', model: 'test' },
+      configureAgent() {},
+      prepareInput({ dependencies }) {
+        handoffs += dependencies.length
+        return JSON.stringify(dependencies.map(d => ({ hash: d.hash })))
+      },
+      collectResult: ({ agent }) => agent.session.deriveMessages().find(m => m.role === 'assistant')?.content,
+      verifyResult: output => output?.some(block => block.text === 'Compatibility OK'),
+      authorize: () => true,
+    })
+    assert.equal(runs.length, plan.tasks.length)
+    assert.ok(runs.every(run => run.state === 'succeeded'), JSON.stringify(runs))
+    assert.ok(handoffs > 0)
+    assert.equal(ctx.agents.list().length, 0)
+  } finally { store.close() }
   console.log('Real DSH agent lifecycle and result verified')
 } finally {
   await ctx.fiber.dispose()

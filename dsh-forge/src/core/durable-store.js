@@ -146,7 +146,10 @@ export class ForgeStore {
 
   finish(project, id, token, success, artifactHash = null) {
     if (typeof success !== 'boolean') throw new TypeError('success must be boolean')
-    return this.transaction(() => {
+    return this.transaction(() => this.#finish(project, id, token, success, artifactHash))
+  }
+
+  #finish(project, id, token, success, artifactHash) {
       if (artifactHash !== null && !this.db.prepare('SELECT hash FROM artifacts WHERE project_id=? AND hash=?').get(project, artifactHash)) {
         throw new Error('Unknown artifact')
       }
@@ -160,6 +163,33 @@ export class ForgeStore {
         .run(state, JSON.stringify(next), project, id, token, Date.now())
       if (result.changes !== 1) throw new Error('Invalid or expired task lease')
       this.event(project, 'task.finished', { id, state, artifactHash })
+  }
+
+  /** Register the output and finish the leased task in one transaction. */
+  complete(project, id, token, content, mediaType = 'application/json') {
+    requireText(mediaType, 'mediaType')
+    const bytes = Buffer.from(content), digest = hash(bytes)
+    return this.transaction(() => {
+      this.db.prepare('INSERT OR IGNORE INTO artifacts(project_id,hash,media_type,content) VALUES(?,?,?,?)')
+        .run(project, digest, mediaType, bytes)
+      this.#finish(project, id, token, true, digest)
+      this.event(project, 'artifact.registered', { hash: digest, size: bytes.length })
+      return digest
+    })
+  }
+
+  /** Read only the direct, successful dependencies of a task in this project. */
+  getDependencyResults(project, id) {
+    if (!this.db.prepare('SELECT id FROM tasks WHERE project_id=? AND id=?').get(project, id)) throw new Error('Unknown task')
+    const rows = this.db.prepare(`SELECT p.id, e.payload, a.hash, a.media_type, a.content
+      FROM dependencies d JOIN tasks p ON p.id=d.dependency_id
+      LEFT JOIN events e ON e.project_id=p.project_id AND e.type='task.finished'
+        AND json_extract(e.payload,'$.id')=p.id AND json_extract(e.payload,'$.state')='succeeded'
+      LEFT JOIN artifacts a ON a.project_id=p.project_id AND a.hash=json_extract(e.payload,'$.artifactHash')
+      WHERE d.task_id=? AND p.project_id=? AND p.state='succeeded' ORDER BY p.rowid`).all(id, project)
+    return rows.map(row => {
+      if (!row.hash || hash(row.content) !== row.hash) throw new Error('Dependency artifact missing or invalid')
+      return { taskId: row.id, hash: row.hash, mediaType: row.media_type, content: Buffer.from(row.content) }
     })
   }
 

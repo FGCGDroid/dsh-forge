@@ -23,7 +23,7 @@ export function createDshAgentExecutor({ agents, agentOptions, configureAgent, c
         signal?.addEventListener('abort', abort, { once: true })
         if (signal?.aborted) { abort(); throw new Error('Agent execution aborted') }
         await handle.agent.followup({
-          content: [{ type: 'text', text: task.title }],
+          content: [{ type: 'text', text: task.input === undefined ? task.title : task.title + '\n' + task.input }],
           source: { kind: 'dsh-forge' },
         })
         await handle.agent.whenIdle()

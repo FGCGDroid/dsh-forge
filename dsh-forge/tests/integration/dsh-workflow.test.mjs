@@ -20,14 +20,21 @@ test('DSH workflow scopes roles, verifies results and leaves unrelated tasks unt
     } }
     const results = await runDshPlan({ store, project, plan, agents,
       configureAgent: (_ctx, _agent, task) => { roles.push(task.role) },
+      prepareInput: ({ dependencies }) => dependencies.length ? JSON.stringify(dependencies.map(d => ({
+        taskId: d.taskId, output: JSON.parse(d.content.toString()).message.split('\n')[0],
+      }))) : undefined,
       collectResult: ({ agent }) => ({ message: agent.message.content[0].text }),
-      verifyResult: (output, task) => output.message === task.title,
+      verifyResult: (output, task) => output.message.startsWith(task.title),
       authorize: () => true,
     })
     assert.equal(results.length, plan.tasks.length)
     assert.ok(results.every(r => r.state === 'succeeded'))
     assert.equal(disposed.length, plan.tasks.length)
     assert.ok(roles.includes('reverse-analyst'))
+    const second = store.getDependencyResults(project, plan.tasks[1].id)
+    assert.equal(second[0].taskId, plan.tasks[0].id)
+    assert.ok(JSON.parse(second[0].content.toString()).message.startsWith(plan.tasks[0].title))
+    assert.ok(JSON.parse(store.getDependencyResults(project, plan.tasks[2].id)[0].content.toString()).message.includes(plan.tasks[0].id))
     assert.equal(store.getTaskState(project, 'unrelated').status, 'READY')
   } finally { store.close() }
 })

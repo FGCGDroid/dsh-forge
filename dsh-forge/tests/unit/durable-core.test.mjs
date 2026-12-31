@@ -122,3 +122,19 @@ test('pause, resume, retry and cancel preserve state history and revoke leases',
     assert.equal(store.claim(project), null)
   } finally { store.close() }
 })
+
+test('completion atomically registers outputs and exposes only direct project dependencies', () => {
+  const store = new ForgeStore(':memory:')
+  try {
+    const project = store.createProject('p'), other = store.createProject('other')
+    store.addTasks(project, [{ id: 'a', title: 'a' }, { id: 'b', title: 'b', dependencies: ['a'] }])
+    const task = store.claim(project)
+    assert.throws(() => store.complete(project, 'a', 'invalid', 'discarded'), /lease/)
+    assert.equal(store.db.prepare('SELECT count(*) AS n FROM artifacts').get().n, 0)
+    const hash = store.complete(project, 'a', task.token, '{"ok":true}')
+    const outputs = store.getDependencyResults(project, 'b')
+    assert.equal(outputs[0].hash, hash)
+    assert.equal(outputs[0].content.toString(), '{"ok":true}')
+    assert.throws(() => store.getDependencyResults(other, 'b'), /Unknown task/)
+  } finally { store.close() }
+})

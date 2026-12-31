@@ -56,8 +56,7 @@ export async function runReadyTasks({ store, project, registry, selectAdapter, a
         }
         const output = await Promise.race([execute(), aborted])
         if (controller.signal.aborted) throw controller.signal.reason
-        const hash = store.putArtifact(project, JSON.stringify(output), 'application/json')
-        store.finish(project, task.id, task.token, true, hash)
+        const hash = store.complete(project, task.id, task.token, JSON.stringify(output), 'application/json')
         results.push({ id: task.id, state: 'succeeded', hash })
       } catch (error) {
         // A lost lease must never be reported as a successful transition.
