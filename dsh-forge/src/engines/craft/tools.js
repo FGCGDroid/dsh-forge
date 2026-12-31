@@ -9,8 +9,8 @@ import { mkdir, writeFile } from 'node:fs/promises'
 import { dirname, resolve } from 'node:path'
 
 import { EVIDENCE_STATUSES, appendEvidence, loadEvidence } from './evidence.js'
-import { MODES, checkReadTarget, checkWriteTarget, currentMode, lockMode } from './scope.js'
-import { decide } from './policy.js'
+import { MODES, TARGET_DIRS, checkReadTarget, checkWriteTarget, currentMode, lockMode } from './scope.js'
+import { decide, withinRoot } from './policy.js'
 import { validateRequirements } from './requirements.js'
 import { SPEC_SECTIONS, renderSpecTemplate, validateSpec } from './spec.js'
 import { initProject, projectGuard, readTaskAudit, transitionTask } from './project.js'
@@ -19,6 +19,7 @@ import { collectFileNames, preflight, verify } from './edit.js'
 import { detectScripts, runTests } from './runner.js'
 import { review } from './review.js'
 import { resolveRoot } from './root.js'
+import { evaluateCraftGates } from './gate.js'
 
 const render = (_args, value) => [{ type: 'text', text: typeof value === 'string' ? value : JSON.stringify(value, null, 2) }]
 
@@ -108,18 +109,61 @@ export function specTool() {
         // 写之前先确认这里真的有工程；相对路径按**工程根**解析，不是宿主 cwd
         const rootVerdict = resolveRoot(args, context)
         if (!rootVerdict.ok) return rootVerdict
-        const guard = await projectGuard(rootVerdict.root)
+        const root = rootVerdict.root
+        const guard = await projectGuard(root)
         if (!guard.ok) return guard
 
+        // Mode selection precedes spec capture. Writing a spec before locking
+        // clean-room/deep would let the workflow skip the G1 boundary gate.
+        const mode = await currentMode(root)
+        if (mode === null) {
+          return {
+            ok: false, reason_code: 'MODE_NOT_LOCKED',
+            error: '模式未锁定：先 craft_mode action=lock 写入 clean-room 或 deep，再写规格（CRAFT-F-003）',
+          }
+        }
+        const policyVerdict = decide({
+          tool: 'craft_spec', write: true, approval: args?.confirmWrite === true,
+        })
+        if (policyVerdict.decision !== 'ALLOW') {
+          return {
+            ok: false, reason_code: policyVerdict.reason_code,
+            decision: policyVerdict.decision,
+            error: `策略拒绝：${policyVerdict.reason_code}`,
+          }
+        }
+
         const md = renderSpecTemplate(args?.requirements ?? {}, {})
-        const full = resolve(rootVerdict.root, target)
+        const full = resolve(root, target)
+        const boundary = withinRoot(root, full)
+        if (!boundary.ok) {
+          return {
+            ok: false, reason_code: 'OUTSIDE_PROJECT',
+            error: `拒绝写入 ${full}：${boundary.reason}`,
+          }
+        }
+        const resolvedFull = boundary.resolved
+        if (resolvedFull === resolve(root, 'craft.json')) {
+          return { ok: false, reason_code: 'PROTECTED_PATH', error: '拒绝覆盖 craft.json：请使用 craft_task / craft_mode 修改工程状态' }
+        }
+        for (const dir of TARGET_DIRS) {
+          if (withinRoot(resolve(root, dir), resolvedFull).ok) {
+            return {
+              ok: false, reason_code: 'TARGET_DIR_READONLY',
+              error: `拒绝写入 ${dir}/：原始目标资料目录只读（CRAFT-F-004）`,
+            }
+          }
+        }
+        if (withinRoot(resolve(root, 'audit'), resolvedFull).ok) {
+          return { ok: false, reason_code: 'PROTECTED_PATH', error: '拒绝写入 audit/：策略审计只允许由工具追加' }
+        }
         try {
-          await mkdir(dirname(full), { recursive: true })
-          await writeFile(full, md, 'utf8')
+          await mkdir(dirname(resolvedFull), { recursive: true })
+          await writeFile(resolvedFull, md, 'utf8')
         } catch (error) {
           return { ok: false, error: `写盘失败：${error instanceof Error ? error.message : String(error)}` }
         }
-        return { ok: true, wrote: full, bytes: Buffer.byteLength(md, 'utf8'), reminder: '模板含 <!-- 待补充 --> 占位，写完后用 action=validate 复查。' }
+        return { ok: true, wrote: resolvedFull, mode, bytes: Buffer.byteLength(md, 'utf8'), reminder: '模板含 <!-- 待补充 --> 占位，写完后用 action=validate 复查。' }
       }
 
       return { ok: false, error: `未知 action：${JSON.stringify(args?.action)}；可用 template / validate / write` }
@@ -245,6 +289,40 @@ export function editTool() {
       }
 
       return { ok: false, error: `未知 action：${JSON.stringify(args?.action)}；可用 preflight / verify` }
+    },
+  }
+}
+
+/** Project gates G1–G5 (read-only, disk facts only). */
+export function gateTool() {
+  return {
+    name: 'craft_gate',
+    description:
+      '项目门禁 G1–G5（只读）：G1 模式与深层授权、G2 十节规格、G3 可追踪证据、'
+      + 'G4 净室/边界、G5 可重复检查。全部依据 craft.json / spec.md / investigation/evidence.jsonl / '
+      + 'capture / checks 的真实磁盘事实；判不了或缺失不会当成通过。',
+    parameters: {
+      type: 'object',
+      properties: {
+        path: { type: 'string', description: 'craft 工程根目录，默认当前工作目录。' },
+        action: { type: 'string', enum: ['evaluate'], description: '目前只有 evaluate。' },
+      },
+      required: [],
+      additionalProperties: false,
+    },
+    output: baseOutput,
+    async execute(args, context) {
+      const rootVerdict = resolveRoot(args, context)
+      if (!rootVerdict.ok) return rootVerdict
+      const root = rootVerdict.root
+      if (args?.action !== undefined && args?.action !== 'evaluate') {
+        return { ok: false, error: `未知 action：${JSON.stringify(args?.action)}；可用 evaluate` }
+      }
+      try {
+        return await evaluateCraftGates(root)
+      } catch (error) {
+        return { ok: false, error: `门禁评估失败：${error instanceof Error ? error.message : String(error)}` }
+      }
     },
   }
 }
@@ -507,5 +585,8 @@ export function taskTool() {
 
 /** 工具一起给出 */
 export function buildEngineTools() {
-  return [requirementsTool(), specTool(), planTool(), editTool(), testTool(), reviewTool(), evidenceTool(), modeTool(), taskTool()]
+  return [
+    requirementsTool(), specTool(), planTool(), editTool(), testTool(), reviewTool(),
+    evidenceTool(), modeTool(), gateTool(), taskTool(),
+  ]
 }

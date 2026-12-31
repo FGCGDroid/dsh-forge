@@ -35,6 +35,14 @@ import { PLANNED_ADAPTERS, createRegistry, validateManifest } from './src/adapte
 import { buildReport, checkEvidenceRefs, renderMarkdown, renderReport, SUPPORTED_FORMATS } from './src/reports/report.js'
 import { ForgeService } from './src/orchestration/forge-service.js'
 import { createDshNativeAdapter } from './src/orchestration/dsh-native.js'
+import {
+  buildEngineTools as buildCraftEngineTools,
+  exploreToolDefinition as craftExploreToolDefinition,
+  checkpointToolDefinition as craftCheckpointToolDefinition,
+  pipelineToolDefinition as craftPipelineToolDefinition,
+  withSessionRoot as withCraftSessionRoot,
+} from './src/engines/craft/index.js'
+import { wrapTool as wrapCraftTool } from './src/engines/craft/boundary.js'
 
 export { ForgeService, createDshNativeAdapter }
 
@@ -59,6 +67,30 @@ export const ORCHESTRATION_TOOL_NAMES = Object.freeze([
 
 /** 对外声明的依赖（都不在 inject 里：缺了也不该拖挂本插件） */
 export const OPTIONAL_PRODUCTS = Object.freeze(['dsh-rea-workbench', 'dsh-craft-anything-mode'])
+
+/**
+ * Built-in Craft engine tools, exposed in Forge's own namespace so a Forge
+ * install does not need the external Craft plugin at runtime.
+ */
+export const BUILTIN_CRAFT_TOOL_NAMES = Object.freeze([
+  'forge_craft_explore', 'forge_craft_checkpoint', 'forge_craft_run',
+  'forge_craft_requirements', 'forge_craft_spec', 'forge_craft_plan',
+  'forge_craft_edit', 'forge_craft_test', 'forge_craft_review',
+  'forge_craft_evidence', 'forge_craft_mode', 'forge_craft_gate', 'forge_craft_task',
+])
+
+/** Build fresh definitions (renamed into the forge_craft_* namespace). */
+export function builtinCraftToolDefinitions() {
+  const definitions = [
+    craftExploreToolDefinition(), craftCheckpointToolDefinition(), craftPipelineToolDefinition(),
+    ...buildCraftEngineTools(),
+  ]
+  return definitions.map((definition) => ({
+    ...definition,
+    name: 'forge_' + definition.name,
+    description: `[Forge 内置 Craft 引擎] ${definition.description}`,
+  }))
+}
 
 const text = (_args, value) => [{ type: 'text', text: typeof value === 'string' ? value : JSON.stringify(value, null, 2) }]
 
@@ -376,12 +408,12 @@ export function orchestrationToolDefinitions(service) {
     {
       name: 'forge_evidence',
       description:
-        '操作项目的证据账本：append 追加证据并登记原始 artifact（可传 artifactHash 或 artifactContent），list/search/revisions 只读查询，'
+        '操作项目的证据账本：append 追加证据并登记原始 artifact（可传 artifactHash 或 artifactContent），list/search/retrieve/revisions 只读查询，'
         + 'verify 用独立支持证据复核。证据需显式来源、状态与限制说明；证据不足时工作流会停在 needs_replan，而不是伪造通过。',
       parameters: {
         type: 'object',
         properties: {
-          action: { type: 'string', enum: ['append', 'list', 'search', 'verify', 'revisions', 'import-craft'] },
+          action: { type: 'string', enum: ['append', 'list', 'search', 'retrieve', 'verify', 'revisions', 'import-craft'] },
           workflowId: { type: 'string', minLength: 1 },
           planId: { type: 'string', minLength: 1 },
           projectId: { type: 'string', minLength: 1 },
@@ -398,6 +430,7 @@ export function orchestrationToolDefinitions(service) {
           status: { type: 'string', enum: ['OBSERVED', 'DERIVED', 'INFERRED', 'UNKNOWN'] },
           taskId: { type: 'string', minLength: 1 },
           limit: { type: 'integer', minimum: 1, maximum: 5000 },
+          includeGraph: { type: 'boolean', description: 'retrieve 是否扩展关系图邻接证据（默认 true）' },
           root: { type: 'string', minLength: 1, description: 'import-craft：Craft 项目根目录（读取 investigation/evidence.jsonl）' },
         },
         required: ['action'],
@@ -419,7 +452,8 @@ export function describe() {
     schema_version: SCHEMA_VERSION,
     optional_products: [...OPTIONAL_PRODUCTS],
     tools: [TOOL_NAME, ...ORCHESTRATION_TOOL_NAMES],
-    note: '契约工具只做契约与决策；编排工具通过 SQLite 持久化，默认优先使用 DSH 原生子智能体（dsh-native）在当前会话内执行，也可由宿主按 role 注册外部 Adapter；不内置或自动启动外部应用；不是沙箱。',
+    builtin_craft_tools: [...BUILTIN_CRAFT_TOOL_NAMES],
+    note: '契约工具只做契约与决策；编排工具通过 SQLite 持久化，默认优先使用 DSH 原生子智能体（dsh-native）在当前会话内执行，也可由宿主按 role 注册外部 Adapter；内置 Craft 引擎与 G1–G5 门禁（forge_craft_*），不内置或自动启动外部应用；不是沙箱。',
   }
 }
 
@@ -437,6 +471,7 @@ export function apply(ctx, config = {}) {
     ...(options.shouldRetry !== undefined ? { shouldRetry: options.shouldRetry } : {}),
     ...(options.independentVerify !== undefined ? { independentVerify: options.independentVerify } : {}),
     ...(options.importRoots !== undefined ? { importRoots: options.importRoots } : {}),
+    ...(options.workspaceRoot !== undefined ? { workspaceRoot: options.workspaceRoot } : {}),
     ...(options.adapters !== undefined ? { adapters: options.adapters } : {}),
   })
   let subagents
@@ -496,6 +531,11 @@ export function apply(ctx, config = {}) {
         },
       }))
       for (const definition of orchestrationToolDefinitions(service)) register(definition)
+      if (options.builtinCraftTools !== false) {
+        for (const definition of builtinCraftToolDefinitions()) {
+          register(withCraftSessionRoot(wrapCraftTool(definition), ctx))
+        }
+      }
       if (typeof ctx.on === 'function') {
         const dispose = ctx.on('tools/pre-execute', (exec, next) => {
           if (exec?.name === 'forge_approve') {
@@ -522,9 +562,10 @@ export function apply(ctx, config = {}) {
       await service.shutdown()
     }
   })
-  ctx.logger?.info?.('%s: 就绪（工具 %s 个；编排工作流使用 SQLite + %s；两个产品包可选）',
-    name, 1 + ORCHESTRATION_TOOL_NAMES.length,
-    nativeAvailable ? `DSH 原生子智能体（provider=${nativeProvider}）` : '已注册 Adapter')
+  ctx.logger?.info?.('%s: 就绪（工具 %s 个；编排工作流使用 SQLite + %s；内置 Craft 引擎 %s；两个可选产品包）',
+    name, 1 + ORCHESTRATION_TOOL_NAMES.length + (options.builtinCraftTools === false ? 0 : BUILTIN_CRAFT_TOOL_NAMES.length),
+    nativeAvailable ? `DSH 原生子智能体（provider=${nativeProvider}）` : '已注册 Adapter',
+    options.builtinCraftTools === false ? '关闭' : '已启用')
 }
 
 export default { name, inject, apply }

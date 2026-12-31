@@ -146,6 +146,15 @@ export function evidence(input) {
   if (input.revision !== undefined && (!Number.isSafeInteger(input.revision) || input.revision < 1)) {
     errors.push('revision 必须是正整数')
   }
+  if (input.confidence !== undefined &&
+      !((typeof input.confidence === 'number' && Number.isFinite(input.confidence) &&
+          input.confidence >= 0 && input.confidence <= 1) ||
+        (typeof input.confidence === 'string' && input.confidence.trim() !== ''))) {
+    errors.push('confidence 必须是 0-1 的数字或非空字符串')
+  }
+  for (const field of ['source_type', 'source_artifact_id', 'source_hash', 'claim_type', 'agent_run_id']) {
+    if (input[field] !== undefined && !nonEmpty(input[field])) errors.push(`${field} 给了就必须是非空字符串`)
+  }
 
   if (input.status === 'OBSERVED' && !nonEmpty(input.location?.path) && !nonEmpty(input.raw_reference)) {
     errors.push('OBSERVED 必须有 location.path 或 raw_reference（直接观测/原始记录）')
@@ -196,6 +205,12 @@ export function evidence(input) {
     ...(nonEmpty(input.supersedes) ? { supersedes: input.supersedes } : {}),
     ...(Number.isSafeInteger(input.revision) ? { revision: input.revision } : {}),
     ...(nonEmpty(input.content_hash) ? { content_hash: input.content_hash } : {}),
+    ...(nonEmpty(input.source_type) ? { source_type: input.source_type } : {}),
+    ...(nonEmpty(input.source_artifact_id) ? { source_artifact_id: input.source_artifact_id } : {}),
+    ...(nonEmpty(input.source_hash) ? { source_hash: input.source_hash } : {}),
+    ...(nonEmpty(input.claim_type) ? { claim_type: input.claim_type } : {}),
+    ...(input.confidence !== undefined ? { confidence: input.confidence } : {}),
+    ...(nonEmpty(input.agent_run_id) ? { agent_run_id: input.agent_run_id } : {}),
   })
 }
 

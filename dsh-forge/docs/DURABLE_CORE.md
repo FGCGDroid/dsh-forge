@@ -40,10 +40,10 @@ try {
 | `forge_plan` | `goal + mode + constraints + acceptance`（可选 `requiredEvidence / specRef / replanOf`）→ `planGoal → validatePlan → submitPlan` | 返回 `workflowId / planId / planHash / taskCount / revision / evidenceBindingDigest / status:planned`；只持久化计划，不执行任务，不覆盖旧 revision |
 | `forge_run` | 启动统一 Runtime（`runReadyTasks`） | 只领取属于本计划的 READY 任务；默认由 DSH 原生执行器 `dsh-native` 启动当前父 Agent 下的托管子智能体，沿用当前 DSH 预设/工具/模型；立即返回 `running`，不阻塞工具调用 |
 | `forge_status` | 按 `workflowId` / `planId` 查询 | 读取同一 SQLite 中的真实任务状态、计数与 `active / cancelRequested`；不据计划存在而谎报完成 |
-| `forge_approve` | 签发 `adapter.execute` 审批 | 绑定 `project + taskId + taskHash + adapterName + attempt` 与 TTL（默认 5 分钟，最大 24 小时）；不返回令牌；DSH 以 `ask` 要求用户确认；一次消费后删除 |
+| `forge_approve` | 签发 `adapter.execute` 审批 | 绑定 `project + taskId + taskHash + adapterName + attempt` 与 TTL（默认 5 分钟，最大 24 小时）；不返回令牌；DSH 以 `ask` 要求用户确认；审批写入 SQLite `approvals`（仅 nonce 哈希），执行时事务原子消费，重启与多连接不可重放，过期拒绝 |
 | `forge_cancel` | 请求取消活动执行 | 触发 AbortSignal 并调用 adapter.cancel；仅在 adapter 明确确认后进 CANCELLED，未确认则 PAUSED + uncertain；最终状态查询 `forge_status` |
 | `forge_report` | 生成编排报告 | 任务状态/计数、证据与可信等级、规格绑定漂移、已验证/未验证项与残余风险；不替代独立验证、证据台账校验或产物审计 |
-| `forge_evidence` | 证据账本操作 | append（可 supersedes）/list/search/revisions/verify/import-craft；import-craft 受 `importRoots` 路径白名单约束，同 id 内容变化写新 revision；缺失证据会触发 EVIDENCE_INSUFFICIENT，绑定证据变化或过期会触发 SPEC_STALE |
+| `forge_evidence` | 证据账本操作 | append（可 supersedes）/list/search/retrieve/revisions/verify/import-craft；retrieve 按精确字段→标签→全文→关系图→可选向量分层；import-craft 受 `importRoots` 路径白名单约束，同 id 内容变化写新 revision；缺失证据会触发 EVIDENCE_INSUFFICIENT，绑定证据变化或过期会触发 SPEC_STALE |
 
 - 插件加载只初始化服务和注册工具，不打开数据库、不自动执行用户任务；数据库在第一次工作流调用时惰性打开。
 - 默认数据库：`$DSH_HOME/forge/forge.db`（可用 `DSH_FORGE_DB` 或 `apply(ctx, { dbPath })` 覆盖；`:memory:` 用于测试）。
@@ -58,7 +58,7 @@ try {
 ## 边界
 
 - 调度器支持心跳、超时、取消信号、执行次数上限和显式错误分类重试；默认重试退避为 1s 起、指数增长并带抖动，宿主可用 `retryDelayMs` 覆盖。权限/验证/证据/规格类错误不会自动重试；同一任务自动重试需要新的审批。外部进程是否停止取决于执行器是否响应信号。尚无进程隔离或模型额度预算。不要注册不可信执行器。
-- 策略回调和审批存储必须由可信宿主控制。审批摘要本身不提供身份认证；`ForgeService` 在 adapter.execute 成功匹配后消费一次 nonce，旧 `forge` 模型工具已禁止签发审批（`POLICY_HOST_ONLY`）。库级 `grantApproval` 只应由受信宿主调用。
+- 策略回调和审批存储必须由可信宿主控制。审批摘要本身不提供身份认证；`ForgeService` 将审批持久化到 SQLite 并在 adapter.execute 成功匹配时事务消费一次，旧 `forge` 模型工具已禁止签发审批（`POLICY_HOST_ONLY`）。库级 `grantApproval` 只应由受信宿主调用。通用 `createPolicyAuthorizer` 的审批存储仍由调用方宿主负责。
 - 调度器将结果产物登记和任务完成放在同一事务。单独调用 `putArtifact` 仍可登记尚未关联任务的产物。
 - 数据库保留 `src/core/task.js` 的状态迁移历史。暂停和取消会撤销租约，宿主仍需停止实际执行体。
 - 任务输出完成事件与输出 artifact 都记录 `inputs`（evidenceBindingDigest / specRef / planRevision）。输出 artifact 的 `kind` 为 `forge.task.output` 时还携带工作流 `correlationId`，封装在 `output` 中的是 Adapter 原始结果；没有输入绑定的直接 Runtime 调用保持原始输出 JSON。报告列出失败/阻塞项、证据来源、已验证/未验证项和残余风险。`dsh-forge/craft-bridge` 可将 Craft 文件证据导入 SQLite，保留来源、限制与派生关系的父级顺序。
@@ -69,4 +69,6 @@ try {
 
 真实 DSH 生命周期测试可通过 `npm ci --ignore-scripts --prefix tests/real-dsh` 和 `node tests/real-dsh/smoke.mjs`、`node tests/real-dsh/plugin-smoke.mjs` 运行。测试固定依赖版本，无需模型凭据。原生调度已由 `tests/unit/dsh-native.test.mjs`、`tests/integration/forge-service.test.mjs` 与安装中的 DSH 0.4.1-alpha.1 真实 `SubagentRuntime` 宿主级冒烟（测试模型响应）验证。
 
-数据库版本 4 为证据建立全文索引，升级时会索引已有记录。`EvidenceLedger.search` 支持 ID、源哈希和关键词检索，`related` 支持项目范围内的证据关系遍历。可信宿主可传入可见范围过滤结果。
+数据库版本 5 新增持久化 `approvals` 表（仅存 nonce 哈希、action/scope、过期与消费时间），升级时可重复执行。`EvidenceLedger.search` 支持 ID、源哈希和关键词检索；`retrieve` 按精确字段（ID/哈希/路径/符号）、标签、全文、关系图、可选向量 Provider 顺序返回并明确降级；`canonical`/`listCanonical` 输出统一 Evidence 2.0 投影（缺失 confidence/claim_type 保持 null，`verified` 只来自独立确认）。`related` 支持项目范围内的证据关系遍历。可信宿主可传入可见范围过滤结果。
+
+`dsh-forge/workspace` 提供 `ProjectWorkspace`：项目目录布局（original/capture/evidence/analysis/specifications/build/checks/checkpoints/agents/reports）、`project.json`、越界/符号链接拒绝、`original/` 只读、临时文件+fsync+SHA-256 校验+原子改名。`ForgeService` 配置 `workspaceRoot` 时在 `forge_plan` 初始化对应项目目录；未配置时保持原有 SQLite 行为。该模块是应用层文件边界，不替代 OS 隔离；任务产物默认仍登记在 SQLite。

@@ -1,6 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { readFile, stat } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
@@ -41,7 +42,7 @@ function mountPlugin(config = {}, services = {}) {
     get(name) { return services[name] },
     logger: { info() {} },
   }
-  apply(ctx, config)
+  apply(ctx, { ...config, builtinCraftTools: config.builtinCraftTools ?? false })
   return {
     ctx,
     state,
@@ -213,6 +214,30 @@ test('DSH 工具入口：forge_plan 写入真实 SQLite，forge_run 由注册 Ad
     const invalid = await mounted.tools.get('forge_plan').execute({ mode: 'hybrid', acceptance: ['x'] })
     assert.equal(invalid.ok, false)
     assert.equal(invalid.error_code, 'INVALID_ARGUMENTS')
+  } finally {
+    await mounted.cleanup()
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test('配置 workspaceRoot 时 forge_plan 初始化项目工作区目录树与 project.json', async () => {
+  const dir = tempDir()
+  const dbPath = join(dir, 'forge.db')
+  const workspaceRoot = join(dir, 'forge-data')
+  const mounted = mountPlugin({ dbPath, workspaceRoot })
+  try {
+    const plan = await mounted.tools.get('forge_plan').execute({
+      goal: 'workspace layout', mode: 'craft', acceptance: ['workspace exists'],
+    })
+    assert.equal(plan.ok, true, JSON.stringify(plan))
+    const projectRoot = join(workspaceRoot, 'projects', plan.projectId)
+    for (const folder of ['original', 'capture', 'evidence', 'analysis', 'specifications', 'build', 'checks', 'checkpoints', 'agents', 'reports']) {
+      assert.equal((await stat(join(projectRoot, folder))).isDirectory(), true)
+    }
+    const metadata = JSON.parse(await readFile(join(projectRoot, 'project.json'), 'utf8'))
+    assert.equal(metadata.id, plan.projectId)
+    assert.equal(metadata.planMode, 'craft')
+    assert.equal(metadata.workflowId, plan.workflowId)
   } finally {
     await mounted.cleanup()
     rmSync(dir, { recursive: true, force: true })
@@ -716,6 +741,12 @@ test('forge_evidence import-craft：把 Craft 文件证据桥接到 SQLite 账�
     assert.equal(list.count, 1)
     assert.equal(list.items[0].evidence.source_ref, 'src/a.js')
     assert.ok(list.items[0].evidence.scope.includes('craft'))
+    const retrieved = await mounted.tools.get('forge_evidence').execute({
+      action: 'retrieve', projectId, query: 'source file', includeGraph: false,
+    })
+    assert.equal(retrieved.ok, true, JSON.stringify(retrieved))
+    assert.ok(retrieved.stages.fulltext.ids.includes('craft-file-1'))
+    assert.equal(retrieved.stages.vector.available, false)
     const second = await mounted.tools.get('forge_evidence').execute({
       action: 'import-craft', projectId, root,
     })
@@ -793,6 +824,76 @@ test('插件 shutdown 停止领取新任务并关闭服务；重新加载后可�
     }
   } finally {
     await first.cleanup()
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test('审批持久化：服务重启后未消费的审批仍能授权执行，执行后全部标记为已消费', async () => {
+  const dir = tempDir()
+  const dbPath = join(dir, 'forge.db')
+  const first = mountPlugin({ dbPath, concurrency: 1, timeoutMs: 5000, selectAdapter: () => 'test' })
+  let workflowId
+  let projectId
+  let taskCount
+  try {
+    const plan = await first.tools.get('forge_plan').execute({
+      goal: 'approval survives restart', mode: 'rea', acceptance: ['persisted approval grants once'],
+    })
+    assert.equal(plan.ok, true, JSON.stringify(plan))
+    workflowId = plan.workflowId
+    projectId = plan.projectId
+    taskCount = plan.taskCount
+    const approved = await first.tools.get('forge_approve').execute({ workflowId })
+    assert.equal(approved.ok, true, JSON.stringify(approved))
+    assert.equal(approved.approvedCount, plan.taskCount)
+    assert.equal(first.service.store.listApprovals(projectId).length, plan.taskCount)
+  } finally {
+    await first.cleanup()
+  }
+  const second = mountPlugin({ dbPath, concurrency: 1, timeoutMs: 5000, selectAdapter: () => 'test' })
+  try {
+    const executed = []
+    second.service.registerAdapter('test', {
+      async execute(task) { executed.push(task.id); return { taskId: task.id } },
+      verify: (output, task) => output?.taskId === task.id,
+    })
+    const run = await second.tools.get('forge_run').execute({ workflowId })
+    assert.equal(run.ok, true, JSON.stringify(run))
+    const final = await second.service.waitFor(workflowId)
+    assert.equal(final.ok, true, JSON.stringify(final))
+    assert.equal(final.status, 'completed', JSON.stringify(final))
+    assert.equal(executed.length, taskCount)
+    const approvals = second.service.store.listApprovals(projectId)
+    assert.equal(approvals.length, taskCount)
+    assert.ok(approvals.every((approval) => approval.consumed_at !== null),
+      'each persisted approval must be consumed exactly once during the run')
+  } finally {
+    await second.cleanup()
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test('registerAdapter / unregisterAdapter：注销后不可再选，已打开数据库时写入注册审计事件', async () => {
+  const dir = tempDir()
+  const dbPath = join(dir, 'forge.db')
+  const mounted = mountPlugin({ dbPath, concurrency: 1, timeoutMs: 2000, selectAdapter: () => 'switchable' })
+  try {
+    const adapter = { async execute() { return { ok: true } }, verify: () => true }
+    assert.deepEqual(mounted.service.registerAdapter('switchable', adapter), { ok: true, name: 'switchable' })
+    const plan = await mounted.tools.get('forge_plan').execute({
+      goal: 'adapter lifecycle', mode: 'rea', acceptance: ['adapter can be replaced'],
+    })
+    assert.equal(plan.ok, true, JSON.stringify(plan))
+    assert.equal(mounted.service.unregisterAdapter('switchable').ok, true)
+    assert.equal(mounted.service.unregisterAdapter('switchable').error_code, 'ADAPTER_NOT_FOUND')
+    assert.equal(mounted.service.registerAdapter('switchable', adapter).ok, true)
+    const audit = mounted.service.store.db.prepare(
+      "SELECT type, payload FROM events WHERE project_id=? AND type IN ('adapter.registered','adapter.unregistered') ORDER BY seq",
+    ).all(plan.projectId).map((row) => ({ type: row.type, payload: JSON.parse(row.payload) }))
+    assert.ok(audit.some((event) => event.type === 'adapter.registered' && event.payload.name === 'switchable'))
+    assert.ok(audit.some((event) => event.type === 'adapter.unregistered' && event.payload.name === 'switchable'))
+  } finally {
+    await mounted.cleanup()
     rmSync(dir, { recursive: true, force: true })
   }
 })

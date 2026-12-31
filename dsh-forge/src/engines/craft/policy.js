@@ -32,13 +32,14 @@ export const TOOL_REGISTRY = Object.freeze({
   craft_checkpoint: { capabilities: ['READ', 'EXECUTE'], write: false, note: '只读 git 子命令' },
   craft_run: { capabilities: ['READ'], write: false },
   craft_requirements: { capabilities: [], write: false },
-  craft_spec: { capabilities: ['READ'], write: false, conditional: 'action=write 时按写操作判定' },
+  craft_spec: { capabilities: ['READ', 'WRITE'], write: false, conditional: 'action=write 时按写操作判定' },
   craft_plan: { capabilities: [], write: false },
   craft_edit: { capabilities: ['READ', 'WRITE'], write: true },
   craft_test: { capabilities: ['EXECUTE'], write: false, note: '可能产生构建产物' },
   craft_review: { capabilities: ['READ'], write: false },
   craft_evidence: { capabilities: ['READ', 'WRITE'], write: true, note: '只追加 investigation/evidence.jsonl' },
   craft_mode: { capabilities: ['READ', 'WRITE'], write: true, note: '只写 craft.json 的模式与审计行' },
+  craft_gate: { capabilities: ['READ'], write: false, note: '只读评估 G1–G5 门禁' },
   craft_task: { capabilities: ['READ', 'WRITE'], write: true, note: '只写 craft.json.project 与 audit/tasks.jsonl' },
 })
 

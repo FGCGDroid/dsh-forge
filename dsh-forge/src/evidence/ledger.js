@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto'
 import { evidence } from '../core/schema.js'
+import { canonicalEvidence } from './model.js'
 
 export const VISIBILITIES = Object.freeze(['public-observation', 'user-requirement', 'internal-analysis', 'derived'])
 const text = value => typeof value === 'string' && value.trim().length > 0
@@ -39,6 +40,16 @@ export class EvidenceLedger {
       if (taskId !== undefined && !(entry.evidence.related_task_ids ?? []).includes(taskId)) return false
       return true
     })
+  }
+
+  /** Canonical Evidence 2.0 projection of one ledger entry. */
+  canonical(project, id) {
+    return canonicalEvidence(this.get(project, id))
+  }
+
+  /** Canonical Evidence 2.0 projections using the same filters as list(). */
+  listCanonical(project, options = {}) {
+    return this.list(project, options).map(canonicalEvidence)
   }
 
   /** Follow supersedes links backwards and return the revision history in order. */
@@ -91,6 +102,100 @@ export class EvidenceLedger {
       .all(tokens.map(t => '"' + t + '"').join(' AND '), project) : []
     const ids = [...new Set([...exact, ...matches].map(row => row.id))]
     return ids.map(id => this.get(project, id)).filter(entry => visibility.includes(entry.visibility)).slice(0, limit)
+  }
+
+  /**
+   * Ordered retrieval (FORGE 2.0 §7): exact identity/source fields, tags/keywords,
+   * full-text claim search, relationship graph and an optional vector provider.
+   * Missing vector provider degrades explicitly; it is never a runtime dependency.
+   */
+  async retrieve(project, query, {
+    limit = 20, visibility = VISIBILITIES, includeGraph = true, vectorProvider = null,
+  } = {}) {
+    if (!text(query) || query.length > 512 || !Number.isSafeInteger(limit) || limit < 1 || limit > 100 ||
+        !Array.isArray(visibility) || visibility.some(v => !VISIBILITIES.includes(v))) {
+      throw new Error('Invalid retrieval query')
+    }
+    if (vectorProvider !== null &&
+        (typeof vectorProvider !== 'object' || typeof vectorProvider.search !== 'function')) {
+      throw new Error('Invalid vector provider')
+    }
+    const db = this.store.db
+    const items = []
+    const seen = new Set()
+    const add = (ids) => {
+      const added = []
+      for (const id of ids) {
+        if (seen.has(id)) continue
+        let entry
+        try { entry = this.get(project, id) } catch { continue }
+        if (!visibility.includes(entry.visibility)) continue
+        seen.add(id)
+        added.push(id)
+        if (items.length < limit) items.push(entry)
+      }
+      return added
+    }
+
+    const exactIds = db.prepare(`SELECT id FROM evidence WHERE project_id=? AND (
+      id=? OR artifact_hash=? OR json_extract(record,'$.evidence.location.path')=?
+      OR json_extract(record,'$.evidence.source_ref')=? OR json_extract(record,'$.evidence.symbol')=?
+      OR json_extract(record,'$.evidence.source_artifact_id')=?
+      OR json_extract(record,'$.evidence.content_hash')=? OR json_extract(record,'$.evidence.source_hash')=?
+    ) ORDER BY rowid DESC`).all(
+      project, query, query, query, query, query, query, query, query,
+    ).map((row) => row.id)
+    const exact = add(exactIds)
+
+    const tagIds = db.prepare(`SELECT DISTINCT e.id FROM evidence e,
+      json_each(e.record,'$.evidence.scope') scope
+      WHERE e.project_id=? AND lower(CAST(scope.value AS TEXT)) LIKE ?
+      ORDER BY e.rowid DESC`).all(project, `%${query.toLowerCase()}%`).map((row) => row.id)
+    const tags = add(tagIds)
+
+    const tokens = query.match(/[\p{L}\p{N}_]+/gu) ?? []
+    const ftsIds = tokens.length ? db.prepare(`SELECT id FROM evidence_search
+      WHERE evidence_search MATCH ? AND project_id=? ORDER BY rank LIMIT 500`)
+      .all(tokens.map((token) => '"' + token + '"').join(' AND '), project)
+      .map((row) => row.id) : []
+    const fulltext = add(ftsIds)
+
+    let graph = []
+    if (includeGraph && (exact.length + tags.length + fulltext.length) > 0) {
+      const relatedIds = []
+      for (const seed of new Set([...exact, ...tags, ...fulltext]).values()) {
+        for (const entry of this.related(project, seed, { maxNodes: limit, visibility })) {
+          if (entry.evidence.id !== seed) relatedIds.push(entry.evidence.id)
+        }
+      }
+      graph = add(relatedIds)
+    }
+
+    let vector = { available: false, ids: [], reason: 'vector provider not configured' }
+    if (vectorProvider !== null) {
+      try {
+        const result = await vectorProvider.search({ project, query, limit, visibility })
+        const ids = (Array.isArray(result) ? result : []).map((item) =>
+          typeof item === 'string' ? item : item?.evidence?.id ?? item?.id).filter(text)
+        vector = { available: true, ids: add(ids) }
+      } catch (error) {
+        vector = {
+          available: true, ids: [], error: error instanceof Error ? error.message : String(error),
+        }
+      }
+    }
+    return {
+      query,
+      count: items.length,
+      items,
+      stages: {
+        exact: { count: exact.length, ids: exact },
+        tags: { count: tags.length, ids: tags },
+        fulltext: { count: fulltext.length, ids: fulltext },
+        graph: { count: graph.length, ids: graph },
+        vector,
+      },
+    }
   }
 
   /** Traverse evidence relationships in both directions within a project. */

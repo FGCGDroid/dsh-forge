@@ -56,7 +56,7 @@ export const STAGES = Object.freeze([
   },
   {
     id: 'converge',
-    title: '收敛（§36 检查点 + 项目门禁 G5）',
+    title: '收敛（§36 检查点 + 项目门禁 G1–G5）',
     engine: 'craft_checkpoint',
     produces: 'checks/round-<n>.json 与检查点记录',
   },
@@ -168,21 +168,20 @@ export function evaluatePipeline(input = {}) {
     }
   }
 
-  // ⑦ converge：以检查点与测试结论为准。
-  // 项目门禁 G1–G5 已随 sie-core 一起移除（见 PROJECT_STATE R-42）：
-  // 这里不再假装有门禁可跑，也不再指导调用一个不存在的工具。
+  // ⑦ converge：以检查点与项目门禁 G1–G5 为准。门禁由内置 craft_gate
+  // 从磁盘事实计算；缺失门禁结论时必须 blocked，不能当成 ready/done。
   if (input.gate === null || input.gate === undefined) {
-    push('converge', 'ready', [
+    push('converge', 'blocked', [
       blocker(
-        '还没有收敛记录',
-        '用 craft_checkpoint action=record 标一个"测试通过"检查点；如外部另有门禁结论，可用 gate 参数传入',
+        '还没有 G1–G5 门禁结论',
+        '用 craft_gate action=evaluate 读取磁盘事实评估门禁；然后在全部门禁通过后用 craft_checkpoint action=record 标"测试通过"',
       ),
     ])
   } else if (input.gate.passed === true) {
-    push('converge', 'done', [], ['门禁通过；记得用 craft_checkpoint action=record 标"测试通过"'])
+    push('converge', 'done', [], ['G1–G5 门禁通过；记得用 craft_checkpoint action=record 标"测试通过"'])
   } else {
     push('converge', 'blocked', [
-      blocker(`门禁未通过：${(input.gate.failed ?? []).join(', ') || '见 craft_gate 输出'}`, '按门禁补救建议修正'),
+      blocker(`G1–G5 门禁未通过：${(input.gate.failed ?? []).join(', ') || '见 craft_gate 输出'}`, '按 craft_gate 的 remedy 修正后重新评估'),
     ])
   }
 

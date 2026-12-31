@@ -219,14 +219,12 @@ test('检查：通过但仍标注 unknown 需人工确认', () => {
   assert.match(stage.notes[0], /unknown 2 项需人工确认/)
 })
 
-test('收敛：没外部门禁结论 → ready（提示记检查点）；门禁结论失败 → blocked', () => {
+test('收敛：没有 G1–G5 门禁结论 → blocked；门禁结论失败 → blocked', () => {
   const noGate = fullInput()
   noGate.gate = null
   const stageA = evaluatePipeline(noGate).stages.find((item) => item.id === 'converge')
-  assert.equal(stageA.status, 'ready')
-  // G1–G5 门禁已随 sie-core 移除：这里不能再指导调用不存在的 craft_gate
-  assert.match(stageA.blockers[0].remedy, /craft_checkpoint/)
-  assert.equal(/craft_gate/.test(stageA.blockers[0].remedy), false, '不该再让人调用已移除的工具')
+  assert.equal(stageA.status, 'blocked')
+  assert.match(stageA.blockers[0].remedy, /craft_gate/)
 
   const gateFailed = fullInput()
   gateFailed.gate = { passed: false, failed: ['G5'] }

@@ -16,11 +16,11 @@ import { join } from 'node:path'
 import { apply, buildEngineTools as fromIndex } from '../../src/engines/craft/index.js'
 import { buildEngineTools } from '../../src/engines/craft/tools.js'
 
-test('九个引擎工具名字与顺序固定', () => {
+test('十个引擎工具名字与顺序固定', () => {
   const names = buildEngineTools().map((definition) => definition.name)
   assert.deepEqual(names, [
     'craft_requirements', 'craft_spec', 'craft_plan', 'craft_edit', 'craft_test', 'craft_review',
-    'craft_evidence', 'craft_mode', 'craft_task',
+    'craft_evidence', 'craft_mode', 'craft_gate', 'craft_task',
   ])
   assert.equal(typeof fromIndex, 'function', 'index.js 也应导出同一入口')
 })
@@ -129,7 +129,7 @@ test('craft_spec write：没有 confirmWrite 不落盘', async () => {
     assert.equal(refusedNoProject.ok, false)
     assert.equal(refusedNoProject.reason_code, 'PROJECT_MISSING')
 
-    await writeFile(join(root, 'craft.json'), JSON.stringify({ target: 'https://example.com' }), 'utf8')
+    await writeFile(join(root, 'craft.json'), JSON.stringify({ target: 'https://example.com', mode: 'clean-room' }), 'utf8')
 
     const written = await definition.execute({
       action: 'write',

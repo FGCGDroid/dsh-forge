@@ -149,7 +149,7 @@ test('craft_task project-init：没有 craft.json 时是唯一允许写的情况
 // ── 有工程：放行 ───────────────────────────────────────
 
 test('有 craft.json 时放行：spec write 落到工程根下的相对路径', async () => {
-  const dir = await projectDir()
+  const dir = await projectDir({ mode: 'clean-room' })
   try {
     const result = await tool('craft_spec').execute({
       action: 'write',
@@ -166,6 +166,30 @@ test('有 craft.json 时放行：spec write 落到工程根下的相对路径', 
   } finally {
     await rm(dir, { recursive: true, force: true })
   }
+})
+
+test('craft_spec write：拒绝 ../ 越界、受保护文件与只读目标目录；未锁模式拒绝', async () => {
+  const dir = await projectDir({ mode: 'clean-room' })
+  try {
+    const spec = tool('craft_spec')
+    for (const outputPath of ['../escape.md', 'craft.json', 'audit/policy.jsonl', 'capture/page.txt']) {
+      const result = await spec.execute({
+        action: 'write', path: dir, confirmWrite: true, outputPath, requirements: { goal: 'x' },
+      })
+      assert.equal(result.ok, false, `${outputPath} 必须被拒绝：${JSON.stringify(result)}`)
+      assert.ok(['OUTSIDE_PROJECT', 'PROTECTED_PATH', 'TARGET_DIR_READONLY'].includes(result.reason_code),
+        JSON.stringify(result))
+    }
+
+    const unlocked = await projectDir()
+    try {
+      const refused = await spec.execute({
+        action: 'write', path: unlocked, confirmWrite: true, outputPath: 'docs/spec.md', requirements: { goal: 'x' },
+      })
+      assert.equal(refused.ok, false)
+      assert.equal(refused.reason_code, 'MODE_NOT_LOCKED')
+    } finally { await rm(unlocked, { recursive: true, force: true }) }
+  } finally { await rm(dir, { recursive: true, force: true }) }
 })
 
 test('有 craft.json 时放行：evidence record 与 task transition', async () => {

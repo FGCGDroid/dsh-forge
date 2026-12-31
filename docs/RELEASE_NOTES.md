@@ -1,5 +1,37 @@
 # 发布说明
 
+## v1.5.0 — 2026-12-31
+
+**按新版《FORGE 2.0 完整架构与重构实施方案》对齐：内置 Craft 引擎、G1–G5 门禁、审批持久化、项目工作区、Evidence 2.0 投影与分层检索。**
+
+### 变更
+
+- **内置 Craft 引擎**：`dsh-forge` 的 `apply()` 默认注册 13 个 `forge_craft_*` 工具（explore/checkpoint/run/requirements/spec/plan/edit/test/review/evidence/mode/gate/task），无需外部 Craft 插件即可使用；`builtinCraftTools: false` 可关闭。`describe()` 增加 `builtin_craft_tools`。
+- **自包含 G1–G5 门禁**：新增 `src/engines/craft/gate.js` 与 `craft_gate`/`forge_craft_gate`。G1 模式与深层授权理由；G2 十节规格；G3 可追踪证据（坏行、悬空引用、只有推断均失败）；G4 净室源码类 capture、构建目录与只读目标目录重叠、深层授权；G5 checks 全部 matched（未知判定不算通过）。`craft_run` 收敛阶段自动计算门禁，缺失/失败均 blocked。
+- **Craft 写路径收紧**：`craft_spec write` 要求模式已锁、经策略判定，拒绝 `../` 越界、符号链接、`craft.json`、`audit/` 与只读目标目录；`craft_gate` 加入 Craft 策略注册表。
+- **审批持久化**：SQLite schema 升级至 **v5**，新增 `approvals` 表（仅存 nonce 哈希与作用域/时间），`saveApproval/consumeApproval` 事务原子消费；`ForgeService` 重启后未消费审批仍可用，跨连接/重放/过期均失败关闭。
+- **项目工作区**：新增 `ProjectWorkspace`（`dsh-forge/workspace`）：创建 `projects/<id>/` 目录树与 `project.json`；`original/` 只读，拒绝越界/符号链接，写入使用临时文件+fsync+SHA-256 校验+原子改名。`ForgeService` 配置 `workspaceRoot` 时在 `forge_plan` 初始化项目目录。
+- **Evidence 2.0**：`canonicalEvidence` 投影 `evidence_id / source_type / source_artifact_id / source_hash / evidence_type / claim_type / confidence / created_at / agent_run_id / relationships / verified`（缺失值保持 null，`verified` 只来自独立确认）；`EvidenceLedger.retrieve` 与 `forge_evidence action=retrieve` 按精确字段→标签→全文→关系图→可选向量 Provider 分层检索，未配置向量时明确降级。
+- **适配器生命周期**：`AdapterRegistry.unregister` 与 `ForgeService.unregisterAdapter`，数据库已打开时记录注册/注销审计事件。
+- **文档**：`FORGE_2_ACCEPTANCE.md` 按新版方案第 1–15 节逐项标注已实现/部分实现/缺口；ARCHITECTURE、ENGINE_MIGRATION、DURABLE_CORE、SECURITY_POLICY、USER_GUIDE、README 与 `cordis.patch.yml` 人设/工具说明同步。
+
+### 验证
+
+- `npm.cmd run check`：**410/410** 通过。
+- `node tests/real-dsh/smoke.mjs`、`node tests/real-dsh/plugin-smoke.mjs`、`node scripts/secret-scan.mjs` 通过。
+- GitHub Actions 覆盖 Windows/Ubuntu Node 22/24 与真实容器作业（发布后核对）。
+
+### 升级说明
+
+- 从 1.4.1 升级：安装 `dsh-forge-1.5.0.tgz` 并重新加载 bundle patch；SQLite 自动迁移到 schema v5（新增 approvals 表），旧数据保留。
+- 新增 `forge_craft_*` 工具默认启用；如宿主已有同名生态或需要更少工具，可设置 `builtinCraftTools: false`。
+- `workspaceRoot` 为可选配置；未配置时工作流仍只依赖 SQLite。项目工作区文件边界不等于 OS 沙箱。
+- 尚未完成：完整 REA 能力矩阵（Function/Xref/Call Graph/Deep Coverage/Feature Trace/Runtime/Protocol）、Knowledge/UI、Craft Build 工作区与构建契约在 ForgeService 自动任务链的完整接线、默认产物外置。详见 `docs/FORGE_2_ACCEPTANCE.md`。
+
+### 制品
+
+- `dsh-forge-1.5.0.tgz`（SHA-256：`6bd8db780b9d5c7649aea96e750c9d31c5672a48105aa7795664d34f31946721`）与 `dsh-forge-1.5.0.tgz.sha256`。
+
 ## v1.4.1 — 2026-12-31
 
 **补齐方案的可观测性与输出绑定：请求级 correlationId 贯穿全链路，Craft/任务输出 artifact 绑定输入证据版本与规格 revision。**

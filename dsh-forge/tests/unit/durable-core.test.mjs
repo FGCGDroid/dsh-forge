@@ -44,6 +44,50 @@ test('invalid DAG batch is rolled back and cross-project dependencies are denied
   } finally { store.close() }
 })
 
+test('approvals persist across restart and are consumed exactly once across store instances', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'forge-approval-'))
+  const path = join(dir, 'forge.db')
+  let first = new ForgeStore(path)
+  let second = null
+  try {
+    const project = first.createProject('approval-persistence')
+    const granted = grantApproval({
+      action: 'adapter.execute', scope: { project, taskId: 'a', adapterName: 'test', attempt: 1 },
+      actor: 'host', ttlMs: 60000,
+    })
+    assert.equal(granted.ok, true)
+    const saved = first.saveApproval(project, granted.approval)
+    assert.equal(saved.digest, granted.approval.digest)
+    assert.equal(JSON.stringify(first.listApprovals(project)).includes(granted.approval.nonce), false,
+      'raw nonce must not be stored in the database')
+    const stored = first.listApprovals(project)
+    assert.equal(stored.length, 1)
+    assert.equal(stored[0].consumed_at, null)
+
+    // Another connection to the same database sees the pending approval.
+    second = new ForgeStore(path)
+    const consumed = second.consumeApproval(project, granted.approval.digest)
+    assert.equal(consumed.ok, true)
+    assert.equal(consumed.approval.digest, granted.approval.digest)
+    assert.equal(consumed.approval.scope.taskId, 'a')
+    assert.equal(first.consumeApproval(project, granted.approval.digest).reason_code, 'APPROVAL_REPLAYED')
+    assert.equal(second.consumeApproval(project, granted.approval.digest).reason_code, 'APPROVAL_REPLAYED')
+    assert.notEqual(first.listApprovals(project)[0].consumed_at, null)
+
+    // An expired approval is rejected and does not become permanently valid.
+    const expired = grantApproval({
+      action: 'adapter.execute', scope: { project, taskId: 'b', adapterName: 'test', attempt: 1 },
+      actor: 'host', ttlMs: 1000, now: Date.now() - 5000,
+    })
+    first.saveApproval(project, expired.approval)
+    assert.equal(first.consumeApproval(project, expired.approval.digest).reason_code, 'APPROVAL_EXPIRED')
+  } finally {
+    second?.close()
+    first?.close()
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
 test('runtime verifies results and blocks dependent tasks on failure', async () => {
   const store = new ForgeStore(':memory:')
   try {
@@ -157,7 +201,7 @@ test('checkpoints carry revision metadata and reject stale compare-and-swap use'
     const project = store.createProject('checkpoint-cas')
     store.addTasks(project, [{ id: 'a', title: 'a' }])
     const checkpoint = store.checkpoint(project)
-    assert.equal(checkpoint.snapshot.dbVersion, 4)
+    assert.equal(checkpoint.snapshot.dbVersion, 5)
     assert.equal(typeof checkpoint.snapshot.revision, 'number')
     assert.equal(store.verifyCheckpoint(project, checkpoint.id).currentEventSeq, checkpoint.snapshot.eventSeq)
     store.putArtifact(project, 'newer state')

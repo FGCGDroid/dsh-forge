@@ -80,7 +80,7 @@ test('version 1 database migrates without losing existing tasks', () => {
     store.db.exec('DROP TRIGGER evidence_search_insert; DROP TABLE evidence_search; DROP TABLE evidence_verifications; DROP TABLE evidence; ALTER TABLE tasks DROP COLUMN task_state; PRAGMA user_version=1;')
     store.close(); store = null
     store = new ForgeStore(path)
-    assert.equal(store.db.prepare('PRAGMA user_version').get().user_version, 4)
+    assert.equal(store.db.prepare('PRAGMA user_version').get().user_version, 5)
     assert.equal(store.claim(project).id, 'a')
     assert.deepEqual(store.checkpoint(project).snapshot.evidence, [])
   } finally { store?.close(); rmSync(dir, { recursive: true, force: true }) }

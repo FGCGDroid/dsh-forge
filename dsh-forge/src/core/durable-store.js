@@ -3,6 +3,23 @@ import { randomUUID, createHash } from 'node:crypto'
 import { createTaskState, transition } from './task.js'
 
 const hash = (bytes) => createHash('sha256').update(bytes).digest('hex')
+const DB_VERSION = 5
+const APPROVALS_SCHEMA = `
+  CREATE TABLE IF NOT EXISTS approvals (
+    project_id TEXT NOT NULL REFERENCES projects(id),
+    digest TEXT NOT NULL,
+    action TEXT NOT NULL,
+    scope TEXT NOT NULL,
+    actor TEXT,
+    nonce_hash TEXT NOT NULL,
+    expires_at INTEGER NOT NULL,
+    granted_at INTEGER NOT NULL,
+    consumed_at INTEGER,
+    PRIMARY KEY(project_id, digest)
+  );
+  CREATE INDEX IF NOT EXISTS approvals_expires ON approvals(project_id, expires_at);
+  PRAGMA user_version = 5;
+`
 const FAILURE_STATES = new Set(['failed', 'timed_out', 'cancelled', 'rejected', 'blocked', 'needs_replan'])
 const requireText = (value, name) => {
   if (typeof value !== 'string' || !value.trim()) throw new TypeError(`${name} must be a nonempty string`)
@@ -22,8 +39,12 @@ export class ForgeStore {
     this.db.exec('PRAGMA foreign_keys = ON; PRAGMA busy_timeout = 5000; PRAGMA journal_mode = WAL;')
     this.transaction(() => {
       const version = this.db.prepare('PRAGMA user_version').get().user_version
-      if (version > 4) throw new Error(`Unsupported database version ${version}`)
-      if (version === 4) return
+      if (version > DB_VERSION) throw new Error(`Unsupported database version ${version}`)
+      if (version === DB_VERSION) return
+      if (version === 4) {
+        this.db.exec(APPROVALS_SCHEMA)
+        return
+      }
       if (version === 0) this.db.exec(`
         CREATE TABLE projects (id TEXT PRIMARY KEY, name TEXT NOT NULL);
         CREATE TABLE tasks (id TEXT PRIMARY KEY, project_id TEXT NOT NULL REFERENCES projects(id),
@@ -73,6 +94,7 @@ export class ForgeStore {
         END;
         PRAGMA user_version = 4;
       `)
+      this.db.exec(APPROVALS_SCHEMA)
     })
   }
 
@@ -172,6 +194,84 @@ export class ForgeStore {
 
   listProjects() {
     return this.db.prepare('SELECT id,name FROM projects ORDER BY rowid').all()
+  }
+
+  /**
+   * Persist a time-limited execution approval. Only a hash of the one-time
+   * nonce is stored; the host keeps the approval token. Approvals survive
+   * process restarts and are consumed atomically by consumeApproval().
+   */
+  saveApproval(project, approval) {
+    requireText(project, 'project')
+    if (approval === null || typeof approval !== 'object' || Array.isArray(approval)) {
+      throw new TypeError('approval must be an object')
+    }
+    requireText(approval.action, 'approval.action')
+    if (typeof approval.digest !== 'string' || !/^[a-f0-9]{64}$/.test(approval.digest)) {
+      throw new Error('Invalid approval digest')
+    }
+    if (typeof approval.nonce !== 'string' || approval.nonce.trim() === '') {
+      throw new Error('Approval nonce is required')
+    }
+    const expires = typeof approval.expires_at === 'string' ? Date.parse(approval.expires_at) : NaN
+    const granted = typeof approval.granted_at === 'string' ? Date.parse(approval.granted_at) : NaN
+    if (!Number.isFinite(expires) || !Number.isFinite(granted)) {
+      throw new Error('Approval requires valid granted_at and expires_at')
+    }
+    const scope = JSON.stringify(approval.scope ?? null)
+    const nonceHash = hash(Buffer.from(approval.nonce, 'utf8'))
+    this.transaction(() => {
+      if (!this.db.prepare('SELECT id FROM projects WHERE id=?').get(project)) throw new Error('Unknown project')
+      this.db.prepare(`INSERT INTO approvals(project_id,digest,action,scope,actor,nonce_hash,expires_at,granted_at,consumed_at)
+        VALUES(?,?,?,?,?,?,?,?,NULL)
+        ON CONFLICT(project_id,digest) DO UPDATE SET action=excluded.action,scope=excluded.scope,actor=excluded.actor,
+          nonce_hash=excluded.nonce_hash,expires_at=excluded.expires_at,granted_at=excluded.granted_at,consumed_at=NULL`)
+        .run(project, approval.digest, approval.action, scope,
+          typeof approval.actor === 'string' ? approval.actor : null, nonceHash, expires, granted)
+    })
+    return { digest: approval.digest, expires_at: new Date(expires).toISOString() }
+  }
+
+  /**
+   * Atomically consume an approval once across processes. Expired and already
+   * consumed approvals are rejected without revealing the stored nonce hash.
+   */
+  consumeApproval(project, digest, now = Date.now()) {
+    requireText(project, 'project')
+    requireText(digest, 'digest')
+    return this.transaction(() => {
+      const row = this.db.prepare(`SELECT action,scope,actor,nonce_hash,expires_at,granted_at
+        FROM approvals WHERE project_id=? AND digest=?`).get(project, digest)
+      if (!row) return { ok: false, reason_code: 'APPROVAL_MISSING' }
+      if (row.expires_at <= now) return { ok: false, reason_code: 'APPROVAL_EXPIRED' }
+      const changed = this.db.prepare(`UPDATE approvals SET consumed_at=?
+        WHERE project_id=? AND digest=? AND consumed_at IS NULL AND expires_at>?`)
+        .run(now, project, digest, now)
+      if (changed.changes !== 1) return { ok: false, reason_code: 'APPROVAL_REPLAYED' }
+      return {
+        ok: true,
+        approval: {
+          action: row.action, scope: JSON.parse(row.scope), actor: row.actor,
+          nonce: row.nonce_hash, digest,
+          granted_at: new Date(row.granted_at).toISOString(),
+          expires_at: new Date(row.expires_at).toISOString(),
+        },
+      }
+    })
+  }
+
+  listApprovals(project) {
+    requireText(project, 'project')
+    return this.db.prepare(`SELECT digest,action,scope,actor,expires_at,granted_at,consumed_at
+      FROM approvals WHERE project_id=? ORDER BY granted_at`).all(project).map((row) => ({
+      digest: row.digest,
+      action: row.action,
+      scope: JSON.parse(row.scope),
+      actor: row.actor,
+      expires_at: new Date(row.expires_at).toISOString(),
+      granted_at: new Date(row.granted_at).toISOString(),
+      consumed_at: row.consumed_at === null ? null : new Date(row.consumed_at).toISOString(),
+    }))
   }
 
   /** Add a batch atomically, validating dependencies and cycles before writing. */
@@ -806,7 +906,7 @@ export class ForgeStore {
       this.event(project, 'checkpoint.created', { id }, meta)
       const eventSeq = this.db.prepare('SELECT COALESCE(MAX(seq),0) AS seq FROM events WHERE project_id=?').get(project).seq
       const snapshot = {
-        dbVersion: 4,
+        dbVersion: DB_VERSION,
         revision: eventSeq,
         createdAt,
         tasks: this.db.prepare('SELECT id,title,state,attempts,task_state FROM tasks WHERE project_id=? ORDER BY rowid').all(project)
@@ -846,7 +946,7 @@ export class ForgeStore {
     if (!row) throw new Error('Unknown checkpoint')
     if (row.schema_version !== 1) throw new Error('Unsupported checkpoint version')
     const snapshot = JSON.parse(row.snapshot)
-    if (snapshot.dbVersion !== undefined && snapshot.dbVersion !== 4) {
+    if (snapshot.dbVersion !== undefined && snapshot.dbVersion !== DB_VERSION) {
       throw new Error('Checkpoint database version mismatch')
     }
     return { id, schemaVersion: row.schema_version, snapshot }

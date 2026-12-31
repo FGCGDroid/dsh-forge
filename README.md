@@ -6,16 +6,16 @@
 
 **在同一个会话里：先弄清它是怎么工作的，再照着重建一份。**
 
-证据链可执行 · 边界靠代码 · 契约跨两个产品
+证据链可执行 · 边界靠代码 · 内置 Craft 引擎与统一编排
 
 <br />
 
 ![mode](https://img.shields.io/badge/mode-forge-0ea5e9?style=flat-square)
-![version](https://img.shields.io/badge/version-1.4.1-0ea5e9?style=flat-square)
+![version](https://img.shields.io/badge/version-1.5.0-0ea5e9?style=flat-square)
 ![license](https://img.shields.io/badge/license-MIT-22c55e?style=flat-square)
 ![node](https://img.shields.io/badge/node-%E2%89%A522-339933?style=flat-square)
 ![deps](https://img.shields.io/badge/runtime%20deps-0-64748b?style=flat-square)
-![tests](https://img.shields.io/badge/tests-392%20passing-22c55e?style=flat-square)
+![tests](https://img.shields.io/badge/tests-410%20passing-22c55e?style=flat-square)
 
 
 </div>
@@ -82,7 +82,7 @@
 </td>
 <td width="33%" valign="top">
 
-### 一份契约<br/>跨两个产品
+### 一份契约<br/>跨引擎与执行体
 
 `Project` `Task` `Run`
 `Evidence` `Artifact` `Report`
@@ -174,7 +174,7 @@ git clone https://github.com/FGCGDroid/dsh-forge.git
 cd dsh-forge/dsh-forge
 
 node examples/run-demo.mjs   # 不装 DSH 也能跑：非法证据被拒 → 跳步被拒 → DENY → 审批失效 → 报告
-npm run check                # 结构 + 技能目录预检 + 环境 + 392 项测试
+npm run check                # 结构 + 技能目录预检 + 环境 + 410 项测试
 
 # 重新生成上面那张演示图（两步：抓真实输出 → 渲染 SVG）
 node examples/run-demo.mjs > ../docs/demo/run-demo.log
@@ -193,8 +193,8 @@ pnpm add link:<本目录绝对路径>
 或者直接用发布包：
 
 ```bash
-# 从 Releases 下载 dsh-forge-1.4.1.tgz 后
-pnpm add file:C:/path/to/dsh-forge-1.4.1.tgz
+# 从 Releases 下载 dsh-forge-1.5.0.tgz 后
+pnpm add file:C:/path/to/dsh-forge-1.5.0.tgz
 ```
 
 包的 SHA-256 与内容清单见 [发布说明](docs/RELEASE_NOTES.md)。
@@ -205,7 +205,7 @@ pnpm add file:C:/path/to/dsh-forge-1.4.1.tgz
 |---|:--|---|
 | 契约 | ✅ 6 类实体 · 8 份 JSON Schema · 版本兼容判定 | — |
 | 状态机 | ✅ 15 态 · 严格迁移表 · 终态不可迁 · 失败传播/阻塞 · 取消确认 · 超时 · 重试退避 · 重规划 · executionId fencing | — |
-| 编排 | ✅ PlanValidator · DurableStore · Runtime · ForgeService · 7 个编排工具 · 一次性审批 · 独立宿主验证 · 证据 revision/binding/stale · 事件信封与请求 correlationId 全链路 · 输出 artifact 输入绑定 · 当前 checkpoint 一致性恢复 · 任务预算持久化 | ❌ 完整事件重放与历史 checkpoint 回滚（当前是持久化状态 + 事件审计） |
+| 编排 | ✅ PlanValidator · DurableStore · Runtime · ForgeService · 7 个编排工具 · 13 个内置 `forge_craft_*` 工具 · G1–G5 门禁 · 审批持久化（SQLite v5） · 项目工作区 · Evidence 分层检索/规范投影 · 事件信封与请求 correlationId 全链路 · 输出 artifact 输入绑定 · 当前 checkpoint 一致性恢复 · 任务预算持久化 | ❌ 完整事件重放与历史 checkpoint 回滚；完整 REA 能力、Knowledge/UI 与 Craft Build 工作区运行接线尚未完成 |
 | 安全 | ✅ 默认拒绝 · 审批 taskHash/nonce/一次性 · 模型面无签发入口 · 角色只读预设 · 不可信数据边界 · 路径边界 · 配额 · 脱敏 · 审计 | ❌ **通用沙箱**（靠宿主/OS；容器适配器需显式接入） |
 | 报告 | ✅ JSON / Markdown · 十一项内容 · 证据引用校验 · 失败/阻塞项 · 证据来源与 limitations · 已验证/未验证/残余风险 | ❌ HTML / SARIF |
 | 适配器 | ✅ DSH 原生子智能体（`dsh-native`，沿用当前 DSH 预设/工具/模型）· 外部 Adapter 按 role 注册覆盖 | ❌ 内置 Ghidra/JADX/Frida/Playwright 等外部实现 |
@@ -229,7 +229,7 @@ pnpm add file:C:/path/to/dsh-forge-1.4.1.tgz
 
 | 项 | 状态 |
 |---|---|
-| 测试 | ✅ 392 项（含 P1-A/B/C 状态机、取消/超时/重试、证据门禁/绑定/重规划与 Craft 证据桥、P2 事件/检查点/容器/运行时生命周期、请求关联与输出绑定） |
+| 测试 | ✅ 410 项（含 P1-A/B/C 状态机、取消/超时/重试、证据门禁/绑定/重规划与 Craft 证据桥、G1–G5 门禁、审批持久化、项目工作区、证据分层检索、容器/运行时生命周期、请求关联与输出绑定） |
 | 结构校验 | ✅ 主预设 16 行 + 只读预设 6 行 · 三个 `!!js` 表达式零抛错 |
 | 平台 | ✅ Windows 11 x64 实测 · ⬜ Ubuntu / macOS 未验证 |
 | 与真实会话联调 | ✅ DSH 0.4.1-alpha.1 真实 `SubagentRuntime` 宿主级冒烟（原生子智能体执行 REA 5/5 任务，测试模型响应）；DSH 0.4.0-rc.1/rc.2 原有宿主冒烟通过；真实模型/外部分析适配器未验证 |

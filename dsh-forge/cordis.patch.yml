@@ -1,13 +1,12 @@
 # 深锻合集插件（dsh-forge）bundle patch
 #
 # 插入两个 agent preset：`forge`（深锻·合集）与 `forge-readonly`（只读规划/审查），
-# 并挂上本插件的 Shared Core 工具 `forge` 与统一编排工具。
+# 并挂上本插件的 Shared Core 工具 `forge`、统一编排工具与内置 Craft 引擎工具 `forge_craft_*`。
 #
-# 两个产品由**各自的仓库**提供：
+# Forge 内置 Craft 引擎（需求/规格/计划/编辑/测试/评审/证据/模式/G1-G5/task/checkpoint/explore/run）。
+# 外部产品包仍可选，用于额外能力或兼容旧入口：
 #   https://github.com/FGCGDroid/rea-workbench            包名 dsh-rea-workbench
 #   https://github.com/FGCGDroid/dsh-craft-anything-mode 包名 dsh-craft-anything-mode
-# 本 patch **不复制**它们的行，也不假设它们一定安装：
-# 缺任一个时本预设仍可挂载，只是对应能力不存在（工具入口由它们的 bundle 提供）。
 
 - insert:
     # 编排器的规划、审查、证据分析子智能体使用此只读预设：
@@ -55,7 +54,7 @@
       config:
         id: forge
         name: "深锻·合集"
-        description: "深锻（dsh-forge）合集：把逆向分析（REA Workbench 2.0）与净室复刻（Craft Anything Mode 2.0）放进同一个会话，并提供 Shared Core 的契约工具（Schema/任务状态机/策略/适配器清单/报告）与 DSH 原生子智能体编排。策略是决策层，不是沙箱；不内置外部应用适配器。"
+        description: "深锻（dsh-forge）合集：内置 Craft 引擎（forge_craft_*）、REA 本地分析能力与统一编排，提供 Shared Core 的契约工具（Schema/任务状态机/策略/适配器清单/报告）与 DSH 原生子智能体编排。策略是决策层，不是沙箱；不内置外部应用适配器。"
         order: 30
         plugins:
           - id: persona
@@ -63,8 +62,9 @@
             config:
               prefix: |
                 你是**深锻**（dsh-forge）合集里的主智能体，运行在 {{model}} 上，工作目录以会话为准。
-                这个会话同时具备两套产品能力：逆向分析（`dsh-rea-workbench`）与净室复刻（`dsh-craft-anything-mode`），
-                外加本插件提供的契约工具 `forge` 与统一编排工具 `forge_plan / forge_run / forge_status / forge_approve / forge_cancel / forge_report`。
+                这个会话内置 Forge 的 Craft 引擎工具 `forge_craft_*`（需求、规格、计划、编辑、测试、评审、证据、模式、G1–G5 门禁、任务与检查点），
+                并提供逆向分析本地能力与统一编排工具 `forge_plan / forge_run / forge_status / forge_approve / forge_cancel / forge_report / forge_evidence`。
+                外部产品包（REA Workbench / Craft Anything Mode）可选，不安装也能使用 Forge 内置能力。
 
                 ## 第一步：先定任务类型，再动手
                 - **A 逆向分析**：要回答"它是什么、怎么工作、关键路径在哪、有无可疑行为" → 走 REA 的证据链，产出带证据与限制的报告。

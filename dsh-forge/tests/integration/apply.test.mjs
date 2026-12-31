@@ -9,8 +9,13 @@
 
 import test from 'node:test'
 import assert from 'node:assert/strict'
+import { mkdtemp, rm } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 
-import { ORCHESTRATION_TOOL_NAMES, PRESET_ID, TOOL_NAME, apply, describe } from '../../index.js'
+import {
+  BUILTIN_CRAFT_TOOL_NAMES, ORCHESTRATION_TOOL_NAMES, PRESET_ID, TOOL_NAME, apply, describe,
+} from '../../index.js'
 
 /** 最小 ctx 桩：记录 provide / tools.register / effect / logger 调用 */
 function fakeCtx() {
@@ -41,13 +46,13 @@ function fakeCtx() {
   }
 }
 
-test('apply() 注册了旧 forge 工具与 6 个统一 Runtime 编排工具（不是只 provide 服务）', () => {
+test('apply() 注册 forge、统一 Runtime 编排工具与内置 Craft 引擎工具（不是只 provide 服务）', () => {
   const { ctx, calls } = fakeCtx()
   apply(ctx)
 
-  assert.equal(calls.registered.length, 1 + ORCHESTRATION_TOOL_NAMES.length)
+  assert.equal(calls.registered.length, 1 + ORCHESTRATION_TOOL_NAMES.length + BUILTIN_CRAFT_TOOL_NAMES.length)
   assert.deepEqual(calls.registered.map((tool) => tool.name),
-    [TOOL_NAME, ...ORCHESTRATION_TOOL_NAMES])
+    [TOOL_NAME, ...ORCHESTRATION_TOOL_NAMES, ...BUILTIN_CRAFT_TOOL_NAMES])
   const tool = calls.registered[0]
   assert.equal(tool.name, TOOL_NAME)
   assert.equal(tool.parameters.required[0], 'action')
@@ -57,6 +62,25 @@ test('apply() 注册了旧 forge 工具与 6 个统一 Runtime 编排工具（�
     assert.equal(definition.parameters.additionalProperties, false)
     assert.equal(typeof definition.execute, 'function')
   }
+})
+
+test('内置 Craft 引擎可关闭，且 forge_craft_* 工具真正可执行', async () => {
+  const { ctx, calls } = fakeCtx()
+  apply(ctx, { builtinCraftTools: false })
+  assert.equal(calls.registered.length, 1 + ORCHESTRATION_TOOL_NAMES.length)
+  assert.equal(calls.registered.some((tool) => tool.name.startsWith('forge_craft_')), false)
+
+  const { ctx: ctx2, calls: calls2 } = fakeCtx()
+  apply(ctx2)
+  const gate = calls2.registered.find((tool) => tool.name === 'forge_craft_gate')
+  assert.ok(gate)
+  const dir = await mkdtemp(join(tmpdir(), 'forge-builtin-craft-'))
+  try {
+    const result = await gate.execute({ path: dir, action: 'evaluate' })
+    assert.equal(result.passed, false)
+    assert.equal(result.gates.length, 5)
+    assert.ok(result.failed.includes('G1'))
+  } finally { await rm(dir, { recursive: true, force: true }) }
 })
 
 test('apply() 只 provide 一次 dshForge 服务且声明预设 id / 编排入口', () => {

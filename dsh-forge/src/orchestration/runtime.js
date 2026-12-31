@@ -40,6 +40,12 @@ export class AdapterRegistry {
     }
     this.#adapters.set(name, adapter)
   }
+  /** Remove an adapter; a later selection of that name is denied as unregistered. */
+  unregister(name) {
+    if (typeof name !== 'string' || !name || !this.#adapters.has(name)) return false
+    this.#adapters.delete(name)
+    return true
+  }
   get(name) {
     const adapter = this.#adapters.get(name)
     if (!adapter) throw new Error(`Unregistered adapter: ${name}`)

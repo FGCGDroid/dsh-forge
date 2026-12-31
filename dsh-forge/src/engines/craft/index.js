@@ -14,7 +14,7 @@
  */
 
 import { readFile, readdir, writeFile } from 'node:fs/promises'
-import { extname, join, resolve } from 'node:path'
+import { join, resolve } from 'node:path'
 
 import { DEFAULT_EXCLUDES, LIMITS, explore } from './explore.js'
 import { createCheckpointManager } from './checkpoint.js'
@@ -22,9 +22,11 @@ import { buildEngineTools } from './tools.js'
 import { STAGES, evaluatePipeline } from './stages.js'
 import { wrapTool, stripBom } from './boundary.js'
 import { resolveRoot } from './root.js'
+import { classifyCapture, evaluateCraftGates } from './gate.js'
 
 // 库出口：其它包可直接取六个引擎工具定义
 export { buildEngineTools } from './tools.js'
+export { classifyCapture, evaluateCraftGates } from './gate.js'
 
 export const name = 'dsh-craft-anything-mode'
 
@@ -40,13 +42,6 @@ export const name = 'dsh-craft-anything-mode'
  */
 export const inject = ['tools']
 
-
-/** 净室红线：这些扩展名属于"源码类素材"，出现即违反 G4 */
-const SOURCE_EXTENSIONS = new Set([
-  '.js', '.mjs', '.cjs', '.ts', '.tsx', '.jsx', '.map', '.bundle',
-  '.smali', '.class', '.jar', '.dex', '.apk', '.aar',
-  '.java', '.kt', '.swift', '.cs', '.go', '.rs', '.py',
-])
 
 const CONFIDENCES = new Set(['observed', 'derived', 'inferred'])
 
@@ -67,17 +62,6 @@ async function listFiles(dir) {
   } catch {
     return null
   }
-}
-
-/** 把 capture/ 下的文件按扩展名归类 */
-export function classifyCapture(name) {
-  const ext = extname(name).toLowerCase()
-  if (ext === '.map') return 'map'
-  if (name.includes('.bundle.')) return 'bundle'
-  if (SOURCE_EXTENSIONS.has(ext)) {
-    return ['.smali', '.class', '.jar', '.dex', '.apk', '.aar'].includes(ext) ? 'decompiled' : 'source'
-  }
-  return 'observation'
 }
 
 /** 从 spec.md 里抽"引用 ev 的规则行" */
@@ -471,6 +455,10 @@ export function pipelineToolDefinition() {
       }
 
       const appFiles = await countFiles(join(root, 'app'))
+      let gate = args?.gate ?? null
+      if (gate === null) {
+        try { gate = await evaluateCraftGates(root) } catch { gate = null }
+      }
       const result = evaluatePipeline({
         facts: {
           found: info.facts.found,
@@ -483,7 +471,7 @@ export function pipelineToolDefinition() {
         plan: args?.plan,
         testsRun: args?.testsRun ?? null,
         review: args?.review ?? null,
-        gate: args?.gate ?? null,
+        gate,
       })
 
       // advance：把阶段写回 craft.json.stage。
@@ -557,6 +545,7 @@ export function pipelineToolDefinition() {
         craft_json_state: info.facts.found.craftState ?? 'unknown',
         appFiles,
         facts: info.facts,
+        ...(gate ? { gate } : {}),
         ...result,
       }
     },
@@ -603,7 +592,7 @@ async function sessionDirectory(ctx) {
 }
 
 /** 包一层：缺 path 时把会话目录注入 context.__root，供 resolveRoot 使用 */
-function withSessionRoot(definition, ctx) {
+export function withSessionRoot(definition, ctx) {
   if (!definition || typeof definition.execute !== 'function') return definition
   return {
     ...definition,
@@ -633,9 +622,9 @@ export function apply(ctx) {
       tools: [
         'craft_explore', 'craft_checkpoint', 'craft_run',
         'craft_requirements', 'craft_spec', 'craft_plan', 'craft_edit',
-        'craft_test', 'craft_review', 'craft_evidence', 'craft_mode', 'craft_task',
+        'craft_test', 'craft_review', 'craft_evidence', 'craft_mode', 'craft_gate', 'craft_task',
       ],
-      note: '净室复刻预设 + 12 个工具。策略层只做判定与阻断，不是沙箱：文件读写、命令执行、网络仍由宿主约束。',
+      note: '净室复刻预设 + 13 个工具。策略层只做判定与阻断，不是沙箱：文件读写、命令执行、网络仍由宿主约束。',
     }))
   } catch (error) {
     ctx.logger?.warn?.('%s: 服务登记失败（不影响工具）：%s', name, error instanceof Error ? error.message : String(error))
@@ -651,7 +640,7 @@ export function apply(ctx) {
     ctx.effect(() => ctx.tools.register(withSessionRoot(wrapTool(definition), ctx)))
   }
   ctx.logger?.info?.(
-    '%s: 就绪（12 个工具：craft_explore / craft_checkpoint / craft_run / craft_requirements / craft_spec / craft_plan / craft_edit / craft_test / craft_review / craft_evidence / craft_mode / craft_task）',
+    '%s: 就绪（13 个工具：craft_explore / craft_checkpoint / craft_run / craft_requirements / craft_spec / craft_plan / craft_edit / craft_test / craft_review / craft_evidence / craft_mode / craft_gate / craft_task）',
     name,
   )
 }

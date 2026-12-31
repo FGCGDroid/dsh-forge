@@ -24,6 +24,7 @@ import { EvidenceLedger, VISIBILITIES } from '../evidence/ledger.js'
 import { assessDrift, assessNeeds, createEvidenceBinding, normalizeNeeds, normalizeSpecRef } from '../evidence/needs.js'
 import { importCraftEvidence } from '../evidence/craft-bridge.js'
 import { realPath } from '../security/paths.js'
+import { ProjectWorkspace } from '../storage/workspace.js'
 
 const EVIDENCE_GATED_STAGES = new Set(['spec', 'build', 'check', 'review', 'deliver'])
 
@@ -128,7 +129,6 @@ export class ForgeService {
   #registry
   #selectAdapter
   #authorize
-  #approvals = new Map()
   #workflows = new Map()
   #closed = false
   #shutdownPromise = null
@@ -139,6 +139,7 @@ export class ForgeService {
   #shouldRetry
   #independentVerify
   #importRoots = []
+  #workspaceRoot = null
 
   constructor(options = {}) {
     if (!isObject(options)) throw new TypeError('ForgeService options must be an object')
@@ -173,6 +174,10 @@ export class ForgeService {
       throw new Error('importRoots must be a non-empty array of paths')
     }
     this.#importRoots = importRoots.map((root) => resolve(root))
+    if (options.workspaceRoot !== undefined) {
+      if (!nonEmpty(options.workspaceRoot)) throw new Error('workspaceRoot must be a non-empty path')
+      this.#workspaceRoot = resolve(options.workspaceRoot)
+    }
     if (typeof this.#shouldRetry !== 'undefined' && typeof this.#shouldRetry !== 'function') {
       throw new Error('shouldRetry must be a function when provided')
     }
@@ -242,16 +247,14 @@ export class ForgeService {
 
   #findApproval(scope) {
     const digest = approvalDigest('adapter.execute', scope)
-    const approval = this.#approvals.get(digest)
-    if (!approval) return null
-    const verdict = verifyApproval(approval, { action: 'adapter.execute', scope }, Date.now())
-    if (!verdict.ok) {
-      this.#approvals.delete(digest)
-      return null
-    }
-    // One approval authorizes one attempt only.
-    this.#approvals.delete(digest)
-    return approval
+    const project = typeof scope?.project === 'string' ? scope.project : null
+    if (project === null) return null
+    let consumed
+    try { consumed = this.#ensureStore().consumeApproval(project, digest, Date.now()) }
+    catch { return null }
+    if (!consumed.ok) return null
+    const verdict = verifyApproval(consumed.approval, { action: 'adapter.execute', scope }, Date.now())
+    return verdict.ok ? consumed.approval : null
   }
 
   #newRecord({ workflowId, planId, project, plan, planHash }) {
@@ -473,6 +476,21 @@ export class ForgeService {
       plan.evidenceBinding = createEvidenceBinding({
         project, planId: plan.id, ledger: new EvidenceLedger(store), specRef,
       })
+      if (this.#workspaceRoot !== null) {
+        try {
+          await new ProjectWorkspace(this.#workspaceRoot, project).initialize({
+            name: store.getProject(project)?.name ?? null,
+            planMode: plan.mode,
+            workflowId: plan.id,
+            correlationId,
+          })
+        } catch (error) {
+          return {
+            ok: false, error_code: 'WORKSPACE_FAILED',
+            error: safeMessage(error, this.#storePath),
+          }
+        }
+      }
       const submitted = submitPlan(store, project, plan, { correlationId })
       if (previous) {
         store.event(previous.project, 'workflow.replanned', {
@@ -778,8 +796,9 @@ export class ForgeService {
     }
     if (!record) return { ok: false, error_code: 'WORKFLOW_NOT_FOUND', error: 'Workflow not found' }
     let rows
+    let store
     try {
-      const store = this.#ensureStore()
+      store = this.#ensureStore()
       rows = store.listTaskSummaries(record.project, record.plan.tasks.map((task) => task.id))
     } catch (error) {
       return { ok: false, error_code: 'STATUS_FAILED', error: safeMessage(error, this.#storePath) }
@@ -816,7 +835,12 @@ export class ForgeService {
         failures.push({ taskId: planned.id, error: granted.error })
         continue
       }
-      this.#approvals.set(granted.approval.digest, granted.approval)
+      try {
+        store.saveApproval(record.project, granted.approval)
+      } catch (error) {
+        failures.push({ taskId: planned.id, error: safeMessage(error, this.#storePath) })
+        continue
+      }
       approved.push({
         taskId: planned.id,
         adapterName,
@@ -975,8 +999,8 @@ export class ForgeService {
     const requestCorrelationId = requestId(options?.correlationId)
     if (!isObject(input)) return invalidArguments(['input must be an object'])
     const action = input.action
-    if (!['append', 'list', 'search', 'verify', 'revisions', 'import-craft'].includes(action)) {
-      return invalidArguments(['action must be one of append, list, search, verify, revisions, import-craft'])
+    if (!['append', 'list', 'search', 'retrieve', 'verify', 'revisions', 'import-craft'].includes(action)) {
+      return invalidArguments(['action must be one of append, list, search, retrieve, verify, revisions, import-craft'])
     }
     let store
     try { store = this.#ensureStore() } catch (error) {
@@ -1080,6 +1104,18 @@ export class ForgeService {
         })
         return { ok: true, items, count: items.length, correlationId, requestCorrelationId }
       }
+      if (action === 'retrieve') {
+        if (!nonEmpty(input.query)) return invalidArguments(['query is required for retrieve'])
+        if (input.limit !== undefined && (!Number.isSafeInteger(input.limit) || input.limit < 1 || input.limit > 100)) {
+          return invalidArguments(['limit must be an integer between 1 and 100 for retrieve'])
+        }
+        const result = await ledger.retrieve(project, input.query, {
+          ...(input.limit !== undefined ? { limit: input.limit } : {}),
+          ...(input.visibility !== undefined ? { visibility: [input.visibility] } : {}),
+          includeGraph: input.includeGraph !== false,
+        })
+        return { ok: true, ...result, correlationId, requestCorrelationId }
+      }
       if (!nonEmpty(input.evidenceId)) return invalidArguments(['evidenceId is required'])
       const items = ledger.revisions(project, input.evidenceId)
       return { ok: true, items, count: items.length, correlationId, requestCorrelationId }
@@ -1095,10 +1131,44 @@ export class ForgeService {
     if (this.#closed) return this.#closedResult()
     try {
       this.#registry.register(name, adapter)
+      if (this.#store !== null) {
+        for (const project of this.#auditProjects()) {
+          try {
+            this.#store.event(project, 'adapter.registered', {
+              name,
+              version: typeof adapter.version === 'string' ? adapter.version : null,
+              capabilities: typeof adapter.describeCapabilities === 'function' ? adapter.describeCapabilities() : null,
+            }, { actor: 'host' })
+          } catch { /* registry remains authoritative if audit cannot be written */ }
+        }
+      }
       return { ok: true, name }
     } catch (error) {
       return { ok: false, error_code: 'ADAPTER_REGISTRATION_FAILED', error: safeMessage(error, this.#storePath) }
     }
+  }
+
+  unregisterAdapter(name) {
+    if (this.#closed) return this.#closedResult()
+    if (!nonEmpty(name)) return invalidArguments(['adapter name is required'])
+    if (!this.#registry.unregister(name)) {
+      return { ok: false, error_code: 'ADAPTER_NOT_FOUND', error: 'Adapter is not registered' }
+    }
+    if (this.#store !== null) {
+      for (const project of this.#auditProjects()) {
+        try { this.#store.event(project, 'adapter.unregistered', { name }, { actor: 'host' }) }
+        catch { /* registry removal already took effect */ }
+      }
+    }
+    return { ok: true, name }
+  }
+
+  #auditProjects() {
+    const projects = new Set([...this.#workflows.values()].map((record) => record.project))
+    try {
+      for (const project of this.#store.listProjects()) projects.add(project.id)
+    } catch { /* keep in-memory projects */ }
+    return projects
   }
 
   /** Wait for the current run of a workflow to settle, then return its status. */
@@ -1154,7 +1224,6 @@ export class ForgeService {
         } catch { /* keep shutdown idempotent */ }
         this.#store = null
       }
-      this.#approvals.clear()
       return { ok: true, adapters }
     })()
     return this.#shutdownPromise
