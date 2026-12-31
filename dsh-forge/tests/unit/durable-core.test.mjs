@@ -129,6 +129,8 @@ test('completion atomically registers outputs and exposes only direct project de
     const project = store.createProject('p'), other = store.createProject('other')
     store.addTasks(project, [{ id: 'a', title: 'a' }, { id: 'b', title: 'b', dependencies: ['a'] }])
     const task = store.claim(project)
+    assert.ok(store.heartbeat(project, 'a', task.token) > Date.now())
+    assert.throws(() => store.heartbeat(project, 'a', 'invalid'), /lease/)
     assert.throws(() => store.complete(project, 'a', 'invalid', 'discarded'), /lease/)
     assert.equal(store.db.prepare('SELECT count(*) AS n FROM artifacts').get().n, 0)
     const hash = store.complete(project, 'a', task.token, '{"ok":true}')

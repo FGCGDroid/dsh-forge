@@ -3,7 +3,8 @@ import { createDshAgentExecutor } from './dsh-agent.js'
 
 /** Run a submitted plan using independently scoped DSH agents. */
 export async function runDshPlan({ store, project, plan, agents, agentOptions, configureAgent,
-  collectResult, verifyResult, prepareInput, authorize, concurrency = 2, timeoutMs, signal }) {
+  collectResult, verifyResult, prepareInput, authorize, concurrency = 2, timeoutMs, signal,
+  maxExecutions, maxAttempts, shouldRetry }) {
   if (!plan || !Array.isArray(plan.tasks)) throw new Error('A submitted plan is required')
   if (typeof configureAgent !== 'function' || typeof collectResult !== 'function' || typeof verifyResult !== 'function' ||
       typeof prepareInput !== 'function') {
@@ -30,7 +31,8 @@ export async function runDshPlan({ store, project, plan, agents, agentOptions, c
       verify: executor.verify,
     })
   }
-  return runReadyTasks({ store, project, registry, authorize, concurrency, timeoutMs, signal, taskIds: [...tasks.keys()],
+  return runReadyTasks({ store, project, registry, authorize, concurrency, timeoutMs, signal,
+    maxExecutions, maxAttempts, shouldRetry, taskIds: [...tasks.keys()],
     selectAdapter(task) {
       const planned = tasks.get(task.id)
       if (!planned || planned.title !== task.title) throw new Error('Task does not match the plan')

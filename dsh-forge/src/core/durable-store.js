@@ -21,8 +21,8 @@ export class ForgeStore {
     this.db.exec('PRAGMA foreign_keys = ON; PRAGMA busy_timeout = 5000; PRAGMA journal_mode = WAL;')
     this.transaction(() => {
       const version = this.db.prepare('PRAGMA user_version').get().user_version
-      if (version > 3) throw new Error(`Unsupported database version ${version}`)
-      if (version === 3) return
+      if (version > 4) throw new Error(`Unsupported database version ${version}`)
+      if (version === 4) return
       if (version === 0) this.db.exec(`
         CREATE TABLE projects (id TEXT PRIMARY KEY, name TEXT NOT NULL);
         CREATE TABLE tasks (id TEXT PRIMARY KEY, project_id TEXT NOT NULL REFERENCES projects(id),
@@ -48,6 +48,7 @@ export class ForgeStore {
           FOREIGN KEY(project_id,evidence_id) REFERENCES evidence(project_id,id));
         PRAGMA user_version = 2;
       `)
+      if (version < 3) {
       this.db.exec('ALTER TABLE tasks ADD COLUMN task_state TEXT;')
       const save = this.db.prepare('UPDATE tasks SET task_state=? WHERE id=?')
       for (const task of this.db.prepare('SELECT id,state,attempts FROM tasks').all()) {
@@ -60,6 +61,17 @@ export class ForgeStore {
         save.run(JSON.stringify(state), task.id)
       }
       this.db.exec('PRAGMA user_version = 3;')
+      }
+      this.db.exec(`
+        CREATE VIRTUAL TABLE evidence_search USING fts5(project_id UNINDEXED, id UNINDEXED, claim);
+        INSERT INTO evidence_search(project_id,id,claim)
+          SELECT project_id,id,json_extract(record,'$.evidence.claim') FROM evidence;
+        CREATE TRIGGER evidence_search_insert AFTER INSERT ON evidence BEGIN
+          INSERT INTO evidence_search(project_id,id,claim)
+            VALUES(new.project_id,new.id,json_extract(new.record,'$.evidence.claim'));
+        END;
+        PRAGMA user_version = 4;
+      `)
     })
   }
 
@@ -212,6 +224,19 @@ export class ForgeStore {
     const row = this.db.prepare('SELECT task_state FROM tasks WHERE project_id=? AND id=?').get(project, id)
     if (!row) throw new Error('Unknown task')
     return JSON.parse(row.task_state)
+  }
+
+  /** Renew only a live worker lease and record its heartbeat. */
+  heartbeat(project, id, token, leaseMs = 60000) {
+    if (!Number.isSafeInteger(leaseMs) || leaseMs < 1 || leaseMs > 86400000) throw new Error('Invalid lease duration')
+    return this.transaction(() => {
+      const until = Date.now() + leaseMs
+      const changed = this.db.prepare(`UPDATE tasks SET lease_until=? WHERE project_id=? AND id=?
+        AND state='running' AND lease_token=? AND lease_until>?`).run(until, project, id, token, Date.now())
+      if (changed.changes !== 1) throw new Error('Invalid or expired task lease')
+      this.event(project, 'task.heartbeat', { id, until })
+      return until
+    })
   }
 
   /** Pause invalidates the worker lease. Resume creates a new run on the next claim. */

@@ -70,3 +70,27 @@ test('cancelled runs pause and invalidate the active lease', async () => {
     assert.equal(store.getTaskState(project, 'a').status, 'PAUSED')
   } finally { store.close() }
 })
+
+test('explicit retry classification respects attempt and execution budgets', async () => {
+  const store = new ForgeStore(':memory:')
+  try {
+    const project = store.createProject('p')
+    store.addTasks(project, [{ id: 'a', title: 'a' }, { id: 'b', title: 'b' }])
+    const registry = new AdapterRegistry()
+    registry.register('retry', {
+      execute: task => { if (task.attempt === 1) throw new Error('temporary'); return { ok: true } },
+      verify: output => output.ok,
+    })
+    const options = { store, project, registry, selectAdapter: () => 'retry', authorize: () => true,
+      shouldRetry: () => true, maxAttempts: 2, concurrency: 1 }
+    const first = await runReadyTasks({ ...options, maxExecutions: 1 })
+    assert.equal(first[0].state, 'retrying')
+    const rest = await runReadyTasks(options)
+    assert.ok(rest.some(r => r.id === 'a' && r.state === 'succeeded'))
+    assert.ok(rest.some(r => r.id === 'b' && r.state === 'succeeded'))
+    store.addTasks(project, [{ id: 'denied', title: 'denied' }])
+    const denied = await runReadyTasks({ ...options, authorize: () => false })
+    assert.equal(denied.length, 1)
+    assert.equal(denied[0].state, 'failed')
+  } finally { store.close() }
+})

@@ -14,6 +14,40 @@ export class EvidenceLedger {
     return { ...JSON.parse(row.record), artifactHash: row.artifact_hash }
   }
 
+  /** Search exact IDs and source hashes first, then full-text claims. */
+  search(project, query, { limit = 20, visibility = VISIBILITIES } = {}) {
+    if (!text(query) || query.length > 512 || !Number.isSafeInteger(limit) || limit < 1 || limit > 100 ||
+        !Array.isArray(visibility) || visibility.some(v => !VISIBILITIES.includes(v))) throw new Error('Invalid search')
+    const db = this.store.db
+    const exact = db.prepare('SELECT id FROM evidence WHERE project_id=? AND (id=? OR artifact_hash=?)')
+      .all(project, query, query)
+    const tokens = query.match(/[\p{L}\p{N}_]+/gu) ?? []
+    const matches = tokens.length ? db.prepare(`SELECT id FROM evidence_search
+      WHERE evidence_search MATCH ? AND project_id=? ORDER BY rank LIMIT 500`)
+      .all(tokens.map(t => '"' + t + '"').join(' AND '), project) : []
+    const ids = [...new Set([...exact, ...matches].map(row => row.id))]
+    return ids.map(id => this.get(project, id)).filter(entry => visibility.includes(entry.visibility)).slice(0, limit)
+  }
+
+  /** Traverse evidence relationships in both directions within a project. */
+  related(project, id, { maxNodes = 100, visibility = VISIBILITIES } = {}) {
+    if (!Number.isSafeInteger(maxNodes) || maxNodes < 1 || maxNodes > 1000 ||
+        !Array.isArray(visibility) || visibility.some(v => !VISIBILITIES.includes(v))) throw new Error('Invalid traversal')
+    const queue = [id], seen = new Set(), entries = []
+    const children = this.store.db.prepare(`SELECT DISTINCT e.id FROM evidence e,
+      json_each(e.record,'$.evidence.related_evidence') r WHERE e.project_id=? AND r.value=?`)
+    while (queue.length && seen.size < maxNodes) {
+      const next = queue.shift()
+      if (seen.has(next)) continue
+      seen.add(next)
+      const entry = this.get(project, next)
+      if (!visibility.includes(entry.visibility)) continue
+      entries.push(entry)
+      queue.push(...entry.evidence.related_evidence, ...children.all(project, next).map(row => row.id))
+    }
+    return entries
+  }
+
   append(project, input, { visibility, artifactHash }) {
     const checked = evidence(input)
     if (!checked.ok) throw new Error(checked.errors.join('; '))
