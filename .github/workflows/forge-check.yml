@@ -30,3 +30,18 @@ jobs:
       - run: node scripts/secret-scan.mjs
       - run: npm ci --ignore-scripts --prefix tests/real-dsh
       - run: node tests/real-dsh/smoke.mjs
+
+  container-isolation:
+    runs-on: ubuntu-latest
+    env:
+      FORGE_CONTAINER_TEST_IMAGE: node:22-bookworm-slim@sha256:c88745c2d38bc82ba20d2bdfdb18423b1d2b8968dbcfc6dbae140044ed14b31e
+    defaults:
+      run:
+        working-directory: dsh-forge
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - run: docker pull "$FORGE_CONTAINER_TEST_IMAGE"
+      - run: node tests/real-container/smoke.mjs
