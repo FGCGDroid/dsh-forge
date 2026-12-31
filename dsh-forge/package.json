@@ -29,7 +29,13 @@
     "./schemas/*": "./schemas/*",
     "./package.json": "./package.json",
     "./durable-store": "./src/core/durable-store.js",
-    "./runtime": "./src/orchestration/runtime.js"
+    "./runtime": "./src/orchestration/runtime.js",
+    "./evidence-ledger": "./src/evidence/ledger.js",
+    "./build-contract": "./src/evidence/build-contract.js",
+    "./craft": "./src/engines/craft/index.js",
+    "./rea": "./src/engines/rea/index.js",
+    "./craft-prepare": "./src/engines/craft/prepare.js",
+    "./build-workspace": "./src/engines/craft/workspace.js"
   },
   "files": [
     "LICENSE",
@@ -49,12 +55,13 @@
     "fetch-vendors": "node scripts/fetch-vendors.mjs",
     "validate:patch": "node scripts/validate-patch.mjs",
     "doctor": "node src/cli/index.mjs doctor",
-    "test": "node --test tests/unit/schema.test.mjs tests/unit/task.test.mjs tests/unit/policy.test.mjs tests/unit/adapters.test.mjs tests/unit/report.test.mjs tests/unit/logging.test.mjs tests/unit/errors.test.mjs tests/security/sec.test.mjs tests/integration/tool.test.mjs tests/integration/cli.test.mjs tests/integration/fixtures.test.mjs tests/integration/apply.test.mjs tests/unit/cli-entry.test.mjs tests/unit/durable-core.test.mjs",
-    "test:unit": "node --test tests/unit/schema.test.mjs tests/unit/task.test.mjs tests/unit/policy.test.mjs tests/unit/adapters.test.mjs tests/unit/report.test.mjs tests/unit/logging.test.mjs tests/unit/errors.test.mjs tests/unit/cli-entry.test.mjs tests/unit/durable-core.test.mjs",
+    "test": "node --test tests/unit/schema.test.mjs tests/unit/task.test.mjs tests/unit/policy.test.mjs tests/unit/adapters.test.mjs tests/unit/report.test.mjs tests/unit/logging.test.mjs tests/unit/errors.test.mjs tests/security/sec.test.mjs tests/integration/tool.test.mjs tests/integration/cli.test.mjs tests/integration/fixtures.test.mjs tests/integration/apply.test.mjs tests/unit/cli-entry.test.mjs tests/unit/durable-core.test.mjs tests/unit/evidence-ledger.test.mjs tests/craft/boundary.test.mjs tests/craft/deps-advance.test.mjs tests/craft/explore.test.mjs tests/craft/governance.test.mjs tests/craft/pipeline.test.mjs tests/craft/project-gate.test.mjs tests/craft/requirements.test.mjs tests/craft/root.test.mjs tests/craft/runner-review.test.mjs tests/craft/spec-edit.test.mjs tests/craft/stages.test.mjs tests/craft/task.test.mjs tests/craft/tools.test.mjs tests/unit/rea-engine.test.mjs tests/integration/hybrid.test.mjs",
+    "test:unit": "node --test tests/unit/schema.test.mjs tests/unit/task.test.mjs tests/unit/policy.test.mjs tests/unit/adapters.test.mjs tests/unit/report.test.mjs tests/unit/logging.test.mjs tests/unit/errors.test.mjs tests/unit/cli-entry.test.mjs tests/unit/durable-core.test.mjs tests/unit/evidence-ledger.test.mjs tests/unit/rea-engine.test.mjs",
     "test:security": "node --test tests/security/sec.test.mjs",
-    "test:integration": "node --test tests/integration/tool.test.mjs tests/integration/cli.test.mjs tests/integration/fixtures.test.mjs tests/integration/apply.test.mjs",
+    "test:integration": "node --test tests/integration/tool.test.mjs tests/integration/cli.test.mjs tests/integration/fixtures.test.mjs tests/integration/apply.test.mjs tests/integration/hybrid.test.mjs",
     "check": "npm run validate:patch && npm run check:skills && npm run doctor && npm test",
-    "check:skills": "node scripts/check-skill-dirs.mjs"
+    "check:skills": "node scripts/check-skill-dirs.mjs",
+    "test:craft": "node --test tests/craft/boundary.test.mjs tests/craft/deps-advance.test.mjs tests/craft/explore.test.mjs tests/craft/governance.test.mjs tests/craft/pipeline.test.mjs tests/craft/project-gate.test.mjs tests/craft/requirements.test.mjs tests/craft/root.test.mjs tests/craft/runner-review.test.mjs tests/craft/spec-edit.test.mjs tests/craft/stages.test.mjs tests/craft/task.test.mjs tests/craft/tools.test.mjs"
   },
   "peerDependencies": {
     "dsh-craft-anything-mode": "^0.11.0",

@@ -100,3 +100,25 @@ test('expired leases can be recovered and old tokens cannot finish', () => {
     store.finish(project, 'a', second.token, true)
   } finally { store.close() }
 })
+
+test('pause, resume, retry and cancel preserve state history and revoke leases', () => {
+  const store = new ForgeStore(':memory:')
+  try {
+    const project = store.createProject('lifecycle')
+    store.addTasks(project, [{ id: 'a', title: 'a' }])
+    const first = store.claim(project)
+    assert.equal(store.pause(project, 'a', first.token).status, 'PAUSED')
+    assert.throws(() => store.finish(project, 'a', first.token, true), /lease/)
+    store.requeue(project, 'a')
+    const second = store.claim(project)
+    assert.notEqual(second.runId, first.runId)
+    store.finish(project, 'a', second.token, false)
+    assert.throws(() => store.requeue(project, 'a', 2), /budget/)
+    store.requeue(project, 'a', 3)
+    const third = store.claim(project)
+    assert.equal(store.cancel(project, 'a').status, 'CANCELLED')
+    assert.throws(() => store.finish(project, 'a', third.token, true), /lease/)
+    assert.equal(store.getTaskState(project, 'a').runs.length, 3)
+    assert.equal(store.claim(project), null)
+  } finally { store.close() }
+})

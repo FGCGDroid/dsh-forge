@@ -1,11 +1,18 @@
 import { DatabaseSync } from 'node:sqlite'
 import { randomUUID, createHash } from 'node:crypto'
+import { createTaskState, transition } from './task.js'
 
 const hash = (bytes) => createHash('sha256').update(bytes).digest('hex')
 const requireText = (value, name) => {
   if (typeof value !== 'string' || !value.trim()) throw new TypeError(`${name} must be a nonempty string`)
   return value
 }
+const move = (state, to, options = {}) => {
+  const result = transition(state, { to, at: new Date().toISOString(), ...options })
+  if (!result.ok) throw new Error(result.error)
+  return result.state
+}
+const readyState = id => ['CREATED', 'VALIDATING', 'READY'].reduce((s, to) => move(s, to), createTaskState(id))
 
 /** Local durable state. Each state change and its event commit together. */
 export class ForgeStore {
@@ -14,9 +21,9 @@ export class ForgeStore {
     this.db.exec('PRAGMA foreign_keys = ON; PRAGMA busy_timeout = 5000; PRAGMA journal_mode = WAL;')
     this.transaction(() => {
       const version = this.db.prepare('PRAGMA user_version').get().user_version
-      if (version > 1) throw new Error(`Unsupported database version ${version}`)
-      if (version === 1) return
-      this.db.exec(`
+      if (version > 3) throw new Error(`Unsupported database version ${version}`)
+      if (version === 3) return
+      if (version === 0) this.db.exec(`
         CREATE TABLE projects (id TEXT PRIMARY KEY, name TEXT NOT NULL);
         CREATE TABLE tasks (id TEXT PRIMARY KEY, project_id TEXT NOT NULL REFERENCES projects(id),
           title TEXT NOT NULL, state TEXT NOT NULL, attempts INTEGER NOT NULL DEFAULT 0,
@@ -31,6 +38,28 @@ export class ForgeStore {
           schema_version INTEGER NOT NULL, snapshot TEXT NOT NULL, created_at INTEGER NOT NULL);
         PRAGMA user_version = 1;
       `)
+      if (version < 2) this.db.exec(`
+        CREATE TABLE evidence (project_id TEXT NOT NULL REFERENCES projects(id), id TEXT NOT NULL,
+          record TEXT NOT NULL, artifact_hash TEXT, PRIMARY KEY(project_id,id),
+          FOREIGN KEY(project_id,artifact_hash) REFERENCES artifacts(project_id,hash));
+        CREATE TABLE evidence_verifications (project_id TEXT NOT NULL, id TEXT NOT NULL,
+          evidence_id TEXT NOT NULL, verifier TEXT NOT NULL, result TEXT NOT NULL,
+          created_at INTEGER NOT NULL, PRIMARY KEY(project_id,id),
+          FOREIGN KEY(project_id,evidence_id) REFERENCES evidence(project_id,id));
+        PRAGMA user_version = 2;
+      `)
+      this.db.exec('ALTER TABLE tasks ADD COLUMN task_state TEXT;')
+      const save = this.db.prepare('UPDATE tasks SET task_state=? WHERE id=?')
+      for (const task of this.db.prepare('SELECT id,state,attempts FROM tasks').all()) {
+        let state = readyState(task.id)
+        const reason = 'Imported legacy state; prior run history unavailable'
+        if (['running', 'succeeded', 'failed'].includes(task.state)) {
+          state = move(state, 'RUNNING', { runId: `legacy:${task.id}:${task.attempts}`, reason })
+          if (task.state !== 'running') state = move(state, task.state.toUpperCase(), { reason })
+        }
+        save.run(JSON.stringify(state), task.id)
+      }
+      this.db.exec('PRAGMA user_version = 3;')
     })
   }
 
@@ -85,8 +114,8 @@ export class ForgeStore {
         visiting.delete(id); visited.add(id)
       }
       for (const id of batch.keys()) visit(id)
-      const insert = this.db.prepare("INSERT INTO tasks(id,project_id,title,state) VALUES(?,?,?,'pending')")
-      for (const task of tasks) insert.run(task.id, project, task.title)
+      const insert = this.db.prepare("INSERT INTO tasks(id,project_id,title,state,task_state) VALUES(?,?,?,'pending',?)")
+      for (const task of tasks) insert.run(task.id, project, task.title, JSON.stringify(readyState(task.id)))
       const link = this.db.prepare('INSERT INTO dependencies(task_id,dependency_id) VALUES(?,?)')
       for (const [id, deps] of batch) for (const dep of deps) link.run(id, dep)
       this.event(project, 'tasks.added', tasks.map(t => t.id))
@@ -101,11 +130,12 @@ export class ForgeStore {
         AND NOT EXISTS (SELECT 1 FROM dependencies d JOIN tasks p ON p.id=d.dependency_id
           WHERE d.task_id=t.id AND p.state!='succeeded') ORDER BY t.rowid LIMIT 1`).get(project)
       if (!task) return null
-      const token = randomUUID(), until = Date.now() + leaseMs
-      this.db.prepare("UPDATE tasks SET state='running',attempts=attempts+1,lease_token=?,lease_until=? WHERE id=?")
-        .run(token, until, task.id)
-      this.event(project, 'task.claimed', { id: task.id, attempt: task.attempts + 1 })
-      return { id: task.id, title: task.title, token, until, attempt: task.attempts + 1 }
+      const token = randomUUID(), runId = randomUUID(), until = Date.now() + leaseMs
+      const state = move(JSON.parse(task.task_state), 'RUNNING', { runId })
+      this.db.prepare("UPDATE tasks SET state='running',attempts=attempts+1,lease_token=?,lease_until=?,task_state=? WHERE id=?")
+        .run(token, until, JSON.stringify(state), task.id)
+      this.event(project, 'task.claimed', { id: task.id, attempt: task.attempts + 1, runId })
+      return { id: task.id, title: task.title, token, until, runId, attempt: task.attempts + 1 }
     })
   }
 
@@ -116,9 +146,13 @@ export class ForgeStore {
         throw new Error('Unknown artifact')
       }
       const state = success ? 'succeeded' : 'failed'
-      const result = this.db.prepare(`UPDATE tasks SET state=?,lease_token=NULL,lease_until=NULL
+      const task = this.db.prepare("SELECT task_state FROM tasks WHERE project_id=? AND id=? AND state='running' AND lease_token=? AND lease_until>?")
+        .get(project, id, token, Date.now())
+      if (!task) throw new Error('Invalid or expired task lease')
+      const next = move(JSON.parse(task.task_state), state.toUpperCase())
+      const result = this.db.prepare(`UPDATE tasks SET state=?,lease_token=NULL,lease_until=NULL,task_state=?
         WHERE project_id=? AND id=? AND state='running' AND lease_token=? AND lease_until>?`)
-        .run(state, project, id, token, Date.now())
+        .run(state, JSON.stringify(next), project, id, token, Date.now())
       if (result.changes !== 1) throw new Error('Invalid or expired task lease')
       this.event(project, 'task.finished', { id, state, artifactHash })
     })
@@ -126,12 +160,63 @@ export class ForgeStore {
 
   recoverExpired(project) {
     return this.transaction(() => {
-      const expired = this.db.prepare("SELECT id FROM tasks WHERE project_id=? AND state='running' AND lease_until<=?")
-        .all(project, Date.now()).map(t => t.id)
-      const reset = this.db.prepare("UPDATE tasks SET state='pending',lease_token=NULL,lease_until=NULL WHERE id=?")
-      for (const id of expired) reset.run(id)
+      const rows = this.db.prepare("SELECT id,task_state FROM tasks WHERE project_id=? AND state='running' AND lease_until<=?")
+        .all(project, Date.now())
+      const expired = rows.map(t => t.id)
+      const reset = this.db.prepare("UPDATE tasks SET state='pending',lease_token=NULL,lease_until=NULL,task_state=? WHERE id=?")
+      for (const row of rows) {
+        const failed = move(JSON.parse(row.task_state), 'FAILED', { reason: 'Lease expired' })
+        reset.run(JSON.stringify(move(failed, 'READY', { reason: 'Recovery' })), row.id)
+      }
       if (expired.length) this.event(project, 'tasks.recovered', { ids: expired })
       return expired
+    })
+  }
+
+  getTaskState(project, id) {
+    const row = this.db.prepare('SELECT task_state FROM tasks WHERE project_id=? AND id=?').get(project, id)
+    if (!row) throw new Error('Unknown task')
+    return JSON.parse(row.task_state)
+  }
+
+  /** Pause invalidates the worker lease. Resume creates a new run on the next claim. */
+  pause(project, id, token) {
+    return this.transaction(() => {
+      const row = this.db.prepare("SELECT task_state FROM tasks WHERE project_id=? AND id=? AND state='running' AND lease_token=? AND lease_until>?")
+        .get(project, id, token, Date.now())
+      if (!row) throw new Error('Invalid or expired task lease')
+      const next = move(JSON.parse(row.task_state), 'PAUSED')
+      this.db.prepare("UPDATE tasks SET state='paused',lease_token=NULL,lease_until=NULL,task_state=? WHERE id=?")
+        .run(JSON.stringify(next), id)
+      this.event(project, 'task.paused', { id })
+      return next
+    })
+  }
+
+  /** Explicitly resume a paused task or retry a failed one within an attempt budget. */
+  requeue(project, id, maxAttempts = 3) {
+    if (!Number.isSafeInteger(maxAttempts) || maxAttempts < 1) throw new Error('Invalid attempt budget')
+    return this.transaction(() => {
+      const row = this.db.prepare('SELECT state,attempts,task_state FROM tasks WHERE project_id=? AND id=?').get(project, id)
+      if (!row || !['paused', 'failed'].includes(row.state)) throw new Error('Task cannot be requeued')
+      if (row.attempts >= maxAttempts) throw new Error('Attempt budget exhausted')
+      const next = move(JSON.parse(row.task_state), 'READY', { reason: 'Explicit requeue' })
+      this.db.prepare("UPDATE tasks SET state='pending',task_state=? WHERE id=?").run(JSON.stringify(next), id)
+      this.event(project, 'task.requeued', { id })
+      return next
+    })
+  }
+
+  /** Host-authorized cancellation invalidates any outstanding lease. */
+  cancel(project, id) {
+    return this.transaction(() => {
+      const row = this.db.prepare('SELECT task_state FROM tasks WHERE project_id=? AND id=?').get(project, id)
+      if (!row) throw new Error('Unknown task')
+      const next = move(JSON.parse(row.task_state), 'CANCELLED')
+      this.db.prepare("UPDATE tasks SET state='cancelled',lease_token=NULL,lease_until=NULL,task_state=? WHERE id=?")
+        .run(JSON.stringify(next), id)
+      this.event(project, 'task.cancelled', { id })
+      return next
     })
   }
 
@@ -150,10 +235,13 @@ export class ForgeStore {
     return this.transaction(() => {
       if (!this.db.prepare('SELECT id FROM projects WHERE id=?').get(project)) throw new Error('Unknown project')
       const snapshot = {
-        tasks: this.db.prepare('SELECT id,title,state,attempts FROM tasks WHERE project_id=? ORDER BY rowid').all(project),
+        tasks: this.db.prepare('SELECT id,title,state,attempts,task_state FROM tasks WHERE project_id=? ORDER BY rowid').all(project)
+          .map(({ task_state, ...task }) => ({ ...task, taskState: JSON.parse(task_state) })),
         dependencies: this.db.prepare(`SELECT d.* FROM dependencies d JOIN tasks t ON t.id=d.task_id
           WHERE t.project_id=? ORDER BY d.task_id,d.dependency_id`).all(project),
         artifacts: this.db.prepare('SELECT hash,media_type FROM artifacts WHERE project_id=? ORDER BY hash').all(project),
+        evidence: this.db.prepare('SELECT id FROM evidence WHERE project_id=? ORDER BY id').all(project),
+        verifications: this.db.prepare('SELECT id FROM evidence_verifications WHERE project_id=? ORDER BY id').all(project),
         eventSeq: this.db.prepare('SELECT COALESCE(MAX(seq),0) AS seq FROM events WHERE project_id=?').get(project).seq,
       }
       const id = randomUUID()
