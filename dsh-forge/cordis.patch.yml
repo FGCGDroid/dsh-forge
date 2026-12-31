@@ -1,8 +1,7 @@
 # 深锻合集插件（dsh-forge）bundle patch
 #
-# 只做一件事：插入一个 agent preset（`forge` / 深锻·合集），
-# 把 REA Workbench 2.0 与 Craft Anything Mode 2.0 放进同一个会话，
-# 并挂上本插件的 Shared Core 工具 `forge`。
+# 插入两个 agent preset：`forge`（深锻·合集）与 `forge-readonly`（只读规划/审查），
+# 并挂上本插件的 Shared Core 工具 `forge` 与统一编排工具。
 #
 # 两个产品由**各自的仓库**提供：
 #   https://github.com/FGCGDroid/rea-workbench            包名 dsh-rea-workbench
@@ -11,6 +10,46 @@
 # 缺任一个时本预设仍可挂载，只是对应能力不存在（工具入口由它们的 bundle 提供）。
 
 - insert:
+    # 编排器的规划、审查、证据分析子智能体使用此只读预设：
+    # 仅可读文件/搜索/任务清单，不继承 Shell、PowerShell、写文件或网络工具。
+    - id: preset-forge-readonly
+      name: '@deepseek-ai/dsh-agent-preset'
+      config:
+        id: forge-readonly
+        name: "深锻·只读（规划/审查）"
+        description: "dsh-forge 的只读子智能体预设：查看文件、搜索与整理任务；不提供任意命令执行、文件写入或网络工具。"
+        order: 31
+        plugins:
+          - id: agent-instructions
+            name: '@deepseek-ai/dsh-agent-instructions'
+            config:
+              maxBytes: 65536
+
+          - id: time-context
+            name: '@deepseek-ai/dsh-time-context'
+
+          - id: tool-fs
+            name: '@deepseek-ai/dsh-tool-fs'
+            config:
+              read: true
+              readImage: false
+              write: false
+              edit: false
+              applyPatch: false
+
+          - id: tool-fs-search
+            name: '@deepseek-ai/dsh-tool-fs-search'
+            config:
+              sampleOverCapGlobResults: false
+
+          - id: tool-todo
+            name: '@deepseek-ai/dsh-tool-todo'
+            config:
+              allowParallelInProgress: true
+
+          - id: tool-ask-user
+            name: '@deepseek-ai/dsh-tool-ask-user'
+
     - id: preset-forge
       name: '@deepseek-ai/dsh-agent-preset'
       config:

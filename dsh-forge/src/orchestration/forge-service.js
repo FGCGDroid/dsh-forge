@@ -17,8 +17,12 @@ import { dirname, join } from 'node:path'
 
 import { ForgeStore } from '../core/durable-store.js'
 import { planGoal, submitPlan, validatePlan } from './planner.js'
-import { AdapterRegistry, createPolicyAuthorizer, runReadyTasks } from './runtime.js'
+import { AdapterRegistry, approvalTaskDigest, createPolicyAuthorizer, runReadyTasks } from './runtime.js'
 import { approvalDigest, decide, grantApproval, verifyApproval } from '../security/policy.js'
+import { EvidenceLedger, VISIBILITIES } from '../evidence/ledger.js'
+import { assessDrift, assessNeeds, createEvidenceBinding, normalizeNeeds, normalizeSpecRef } from '../evidence/needs.js'
+
+const EVIDENCE_GATED_STAGES = new Set(['spec', 'build', 'check', 'review', 'deliver'])
 
 const isObject = (value) => value !== null && typeof value === 'object' && !Array.isArray(value)
 const nonEmpty = (value) => typeof value === 'string' && value.trim() !== ''
@@ -80,6 +84,15 @@ function renderWorkflowReport(report) {
     '',
     '> 编排报告仅反映已持久化任务状态；不替代独立验证、证据台账校验或产物审计。',
   ]
+  if (report.evidence) {
+    lines.push('', `Evidence records: ${report.evidence.total}`)
+  }
+  if (report.spec) {
+    lines.push('', `Spec binding: ${report.spec.stale ? 'stale' : 'current'} (${escapeCell(report.spec.bindingDigest)})`)
+  }
+  if (Array.isArray(report.residualRisks) && report.residualRisks.length > 0) {
+    lines.push('', '## Residual risks', '', ...report.residualRisks.map((item) => `- [${item.source}] ${escapeCell(item.detail)}`))
+  }
   return lines.join('\n')
 }
 
@@ -99,6 +112,7 @@ export class ForgeService {
   #maxExecutions
   #maxAttempts
   #shouldRetry
+  #independentVerify
 
   constructor(options = {}) {
     if (!isObject(options)) throw new TypeError('ForgeService options must be an object')
@@ -127,8 +141,12 @@ export class ForgeService {
     this.#maxExecutions = options.maxExecutions ?? 1000
     this.#maxAttempts = options.maxAttempts ?? 1
     this.#shouldRetry = options.shouldRetry
+    this.#independentVerify = options.independentVerify
     if (typeof this.#shouldRetry !== 'undefined' && typeof this.#shouldRetry !== 'function') {
       throw new Error('shouldRetry must be a function when provided')
+    }
+    if (typeof this.#independentVerify !== 'undefined' && typeof this.#independentVerify !== 'function') {
+      throw new Error('independentVerify must be a function when provided')
     }
     if (options.adapters !== undefined) {
       const entries = options.adapters instanceof Map ? options.adapters.entries() : Object.entries(options.adapters)
@@ -162,6 +180,8 @@ export class ForgeService {
       this.#approvals.delete(digest)
       return null
     }
+    // One approval authorizes one attempt only.
+    this.#approvals.delete(digest)
     return approval
   }
 
@@ -229,6 +249,11 @@ export class ForgeService {
       CANCELLED: 0,
       REJECTED: 0,
       NEEDS_APPROVAL: 0,
+      BLOCKED: 0,
+      CANCEL_REQUESTED: 0,
+      TIMED_OUT: 0,
+      RETRY_WAIT: 0,
+      NEEDS_REPLAN: 0,
     }
     const tasks = record.plan.tasks.map((planned) => {
       const row = rowById.get(planned.id)
@@ -241,18 +266,24 @@ export class ForgeService {
         state,
         attempts: row?.attempts ?? 0,
         dependencies: [...(planned.dependencies ?? [])],
+        verification: row?.taskState?.verification ?? null,
       }
     })
     const active = Boolean(record.runPromise && !record.settled)
     let status
     if (active) status = record.cancelRequested ? 'cancel_requested' : 'running'
-    else if ((counts.RUNNING ?? 0) > 0) status = record.cancelRequested ? 'cancel_requested' : 'running'
-    else if ((counts.FAILED ?? 0) > 0) status = 'failed'
+    else if ((counts.RUNNING ?? 0) > 0 || (counts.CANCEL_REQUESTED ?? 0) > 0) {
+      status = record.cancelRequested ? 'cancel_requested' : 'running'
+    } else if ((counts.NEEDS_REPLAN ?? 0) > 0) status = 'needs_replan'
+    else if ((counts.BLOCKED ?? 0) > 0) status = 'blocked'
+    else if ((counts.FAILED ?? 0) > 0 || (counts.TIMED_OUT ?? 0) > 0) status = 'failed'
     else if ((counts.PAUSED ?? 0) > 0) status = 'paused'
     else if (tasks.length > 0 && (counts.SUCCEEDED ?? 0) === tasks.length) status = 'completed'
     else if (record.cancelRequested) status = 'cancel_requested'
     else if ((counts.CANCELLED ?? 0) > 0 && (counts.CANCELLED ?? 0) + (counts.SUCCEEDED ?? 0) === tasks.length) status = 'cancelled'
-    else if (record.started || (counts.SUCCEEDED ?? 0) > 0 || (counts.FAILED ?? 0) > 0 || (counts.PAUSED ?? 0) > 0) status = 'incomplete'
+    else if ((counts.RETRY_WAIT ?? 0) > 0) status = 'retry_wait'
+    else if (record.started || (counts.SUCCEEDED ?? 0) > 0 || (counts.PAUSED ?? 0) > 0 ||
+      (counts.CANCELLED ?? 0) > 0) status = 'incomplete'
     else status = 'planned'
     return {
       workflowId: record.workflowId,
@@ -260,6 +291,11 @@ export class ForgeService {
       projectId: record.project,
       mode: record.plan.mode,
       goal: record.plan.goal,
+      revision: record.plan.revision ?? 1,
+      ...(record.plan.supersedes ? { supersedes: record.plan.supersedes } : {}),
+      ...(record.plan.replanReason ? { replanReason: record.plan.replanReason } : {}),
+      ...(record.plan.specRef ? { specRef: record.plan.specRef } : {}),
+      ...(record.plan.evidenceBinding ? { evidenceBindingDigest: record.plan.evidenceBinding.digest } : {}),
       status,
       active,
       cancelRequested: record.cancelRequested,
@@ -285,12 +321,37 @@ export class ForgeService {
     if (input.projectId !== undefined && !nonEmpty(input.projectId)) errors.push('projectId must be a non-empty string when provided')
     if (input.projectName !== undefined && !nonEmpty(input.projectName)) errors.push('projectName must be a non-empty string when provided')
     if (input.projectId !== undefined && input.projectName !== undefined) errors.push('Specify either projectId or projectName, not both')
+    if (input.replanOf !== undefined && !nonEmpty(input.replanOf)) errors.push('replanOf must be a non-empty string when provided')
+    if (input.replanReason !== undefined && !nonEmpty(input.replanReason)) errors.push('replanReason must be a non-empty string when provided')
+    if (input.replanReason !== undefined && input.replanOf === undefined) errors.push('replanReason requires replanOf')
+    let requiredEvidence = []
+    if (input.requiredEvidence !== undefined) {
+      try { requiredEvidence = normalizeNeeds(input.requiredEvidence) }
+      catch (error) { errors.push(safeMessage(error, this.#storePath)) }
+    }
+    let specRef = null
+    if (input.specRef !== undefined) {
+      try { specRef = normalizeSpecRef(input.specRef) }
+      catch (error) { errors.push(safeMessage(error, this.#storePath)) }
+    }
     if (errors.length > 0) return invalidArguments(errors)
 
     const policy = decide({ action: 'workflow.plan', capability: 'WRITE', scope: { projectId: input.projectId ?? null } })
     if (policy.decision !== 'ALLOW') return { ok: false, error_code: policy.reason_code, decision: policy }
 
     try {
+      const store = this.#ensureStore()
+      let previous = null
+      if (input.replanOf !== undefined) {
+        previous = this.#loadRecord(input.replanOf.trim())
+        if (!previous) return { ok: false, error_code: 'WORKFLOW_NOT_FOUND', error: 'Previous workflow not found' }
+        if (input.projectName !== undefined) {
+          return invalidArguments(['projectName cannot be used together with replanOf'])
+        }
+        if (input.projectId !== undefined && input.projectId !== previous.project) {
+          return invalidArguments(['projectId must match the replanOf workflow project'])
+        }
+      }
       // Validate and build the plan before touching durable state, so a
       // rejected plan leaves neither a project row nor a plan artifact.
       const plan = planGoal({
@@ -299,10 +360,19 @@ export class ForgeService {
         constraints: input.constraints ?? [],
         acceptance: input.acceptance,
         maxTasks: input.maxTasks ?? 20,
+        requiredEvidence,
       })
-      const store = this.#ensureStore()
+      if (specRef) plan.specRef = specRef
+      if (previous) {
+        plan.revision = (previous.plan.revision ?? 1) + 1
+        plan.supersedes = previous.plan.id
+        plan.replanReason = nonEmpty(input.replanReason) ? input.replanReason.trim() : 'Replanned from previous workflow'
+        plan.previousWorkflowId = previous.workflowId
+      }
       let project
-      if (input.projectId !== undefined) {
+      if (previous) {
+        project = previous.project
+      } else if (input.projectId !== undefined) {
         const existing = store.getProject(input.projectId)
         if (!existing) return { ok: false, error_code: 'PROJECT_NOT_FOUND', error: 'Project not found' }
         project = existing.id
@@ -310,13 +380,31 @@ export class ForgeService {
         const name = nonEmpty(input.projectName) ? input.projectName.trim() : `forge: ${input.goal.trim().slice(0, 120)}`
         project = store.createProject(name)
       }
+      plan.evidenceBinding = createEvidenceBinding({
+        project, planId: plan.id, ledger: new EvidenceLedger(store), specRef,
+      })
       const submitted = submitPlan(store, project, plan)
+      if (previous) {
+        store.event(previous.project, 'workflow.replanned', {
+          fromWorkflowId: previous.workflowId,
+          toWorkflowId: plan.id,
+          revision: plan.revision,
+          supersedes: plan.supersedes,
+          reason: plan.replanReason,
+        })
+      }
       store.recordWorkflow(project, {
         workflowId: plan.id,
         planId: plan.id,
         planHash: submitted.planHash,
         mode: plan.mode,
         taskCount: submitted.taskCount,
+        revision: plan.revision ?? 1,
+        ...(plan.supersedes ? { supersedes: plan.supersedes } : {}),
+        ...(plan.replanReason ? { replanReason: plan.replanReason } : {}),
+        ...(plan.previousWorkflowId ? { previousWorkflowId: plan.previousWorkflowId } : {}),
+        ...(plan.specRef ? { specRef: plan.specRef } : {}),
+        evidenceBindingDigest: plan.evidenceBinding.digest,
       })
       this.#workflows.set(plan.id, this.#newRecord({
         workflowId: plan.id,
@@ -332,6 +420,11 @@ export class ForgeService {
         planHash: submitted.planHash,
         projectId: project,
         mode: plan.mode,
+        revision: plan.revision ?? 1,
+        ...(plan.supersedes ? { supersedes: plan.supersedes } : {}),
+        ...(plan.replanReason ? { replanReason: plan.replanReason } : {}),
+        ...(plan.specRef ? { specRef: plan.specRef } : {}),
+        evidenceBindingDigest: plan.evidenceBinding.digest,
         status: 'planned',
         taskCount: submitted.taskCount,
         tasks: plan.tasks.map((task) => ({
@@ -355,6 +448,7 @@ export class ForgeService {
     try {
       const record = this.#loadRecord(idInfo.id)
       if (!record) return { ok: false, error_code: 'WORKFLOW_NOT_FOUND', error: 'Workflow not found' }
+      if (!(record.runPromise && !record.settled)) this.#ensureStore().recoverExpired(record.project)
       return { ok: true, ...this.#summarize(record) }
     } catch (error) {
       return { ok: false, error_code: 'STATUS_FAILED', error: safeMessage(error, this.#storePath) }
@@ -405,6 +499,7 @@ export class ForgeService {
     } catch (error) {
       return { ok: false, error_code: 'STORE_UNAVAILABLE', error: safeMessage(error, this.#storePath) }
     }
+    store.recoverExpired(record.project)
     record.controller = new AbortController()
     record.parentAgent = parentAgent
     record.cancelRequested = false
@@ -420,7 +515,36 @@ export class ForgeService {
           project: record.project,
           registry: this.#registry,
           selectAdapter: (task) => this.#resolveAdapter(record, task),
-          prepareTask: (task) => this.#enrichTask(record, task),
+          prepareTask: async (task) => {
+            const enriched = this.#enrichTask(record, task)
+            const ledger = new EvidenceLedger(store)
+            if (EVIDENCE_GATED_STAGES.has(enriched.stage) && record.plan.evidenceBinding) {
+              const drift = assessDrift({
+                binding: record.plan.evidenceBinding, ledger, project: record.project,
+              })
+              if (drift.stale) {
+                const error = new Error('Specification is stale: bound evidence changed, expired or is missing')
+                error.code = 'SPEC_STALE'
+                error.needsReplan = true
+                error.drift = drift
+                throw error
+              }
+            }
+            const required = record.plan.requiredEvidence
+            if (Array.isArray(required) && required.length > 0 && EVIDENCE_GATED_STAGES.has(enriched.stage)) {
+              const assessment = assessNeeds({
+                ledger, project: record.project, needs: required,
+              })
+              if (!assessment.ok) {
+                const error = new Error(`Evidence insufficient: ${assessment.missing.map((item) => item.reason).join('; ')}`)
+                error.code = 'EVIDENCE_INSUFFICIENT'
+                error.needsReplan = true
+                error.missing = assessment.missing
+                throw error
+              }
+            }
+            return enriched
+          },
           authorize: this.#authorize,
           concurrency: this.#concurrency,
           timeoutMs: this.#timeoutMs,
@@ -429,6 +553,7 @@ export class ForgeService {
           maxExecutions: this.#maxExecutions,
           maxAttempts: this.#maxAttempts,
           shouldRetry: this.#shouldRetry,
+          ...(this.#independentVerify !== undefined ? { independentVerify: this.#independentVerify } : {}),
           context: {
             parentAgent: record.parentAgent,
             getDependencyResults: (taskId) => store.getDependencyResults(record.project, taskId),
@@ -552,7 +677,10 @@ export class ForgeService {
         failures.push({ taskId: planned.id, error: 'No adapter selected for task' })
         continue
       }
-      const scope = { project: record.project, taskId: planned.id, adapterName, attempt }
+      const scope = {
+        project: record.project, taskId: planned.id,
+        taskHash: approvalTaskDigest(planned), adapterName, attempt,
+      }
       const granted = grantApproval({ action: 'adapter.execute', scope, actor: 'dsh-user', ttlMs })
       if (!granted.ok) {
         failures.push({ taskId: planned.id, error: granted.error })
@@ -586,10 +714,14 @@ export class ForgeService {
     const policy = decide({ action: 'report.build', capability: 'READ' })
     if (policy.decision !== 'ALLOW') return { ok: false, error_code: policy.reason_code, decision: policy }
     let summary
+    let planBinding = null
+    let specRef = null
     try {
       const record = this.#loadRecord(idInfo.id)
       if (!record) return { ok: false, error_code: 'WORKFLOW_NOT_FOUND', error: 'Workflow not found' }
       summary = this.#summarize(record)
+      planBinding = record.plan.evidenceBinding ?? null
+      specRef = record.plan.specRef ?? null
     } catch (error) {
       return { ok: false, error_code: 'REPORT_FAILED', error: safeMessage(error, this.#storePath) }
     }
@@ -600,6 +732,8 @@ export class ForgeService {
       planId: summary.planId,
       goal: summary.goal,
       mode: summary.mode,
+      revision: summary.revision ?? 1,
+      ...(summary.supersedes ? { supersedes: summary.supersedes } : {}),
       status: summary.status,
       cancelRequested: summary.cancelRequested,
       generated_at: new Date().toISOString(),
@@ -607,6 +741,65 @@ export class ForgeService {
       tasks: summary.tasks,
       limitations: ['编排报告仅反映已持久化任务状态；不替代独立验证、证据台账校验或产物审计。'],
     }
+    const verified = summary.tasks
+      .filter((task) => task.state === 'SUCCEEDED' && task.verification?.independent === true)
+      .map((task) => ({
+        taskId: task.id, verifier: task.verification.verifier, checks: task.verification.checks ?? [],
+      }))
+    const unverified = summary.tasks
+      .filter((task) => task.state === 'SUCCEEDED' && task.verification?.independent !== true)
+      .map((task) => ({
+        taskId: task.id,
+        verifier: task.verification?.verifier ?? null,
+        reason: 'No independent host verifier record was attached',
+      }))
+    report.verified = verified
+    report.unverified = unverified
+    let specDrift = null
+    try {
+      const ledger = new EvidenceLedger(this.#ensureStore())
+      const entries = ledger.list(summary.projectId, { limit: 5000 })
+      const byStatus = {}, byTrustLevel = {}
+      for (const entry of entries) {
+        const status = entry.evidence.status
+        const trust = entry.trustLevel
+        byStatus[status] = (byStatus[status] ?? 0) + 1
+        byTrustLevel[trust] = (byTrustLevel[trust] ?? 0) + 1
+      }
+      report.evidence = {
+        total: entries.length, byStatus, byTrustLevel,
+        ids: entries.map((entry) => entry.evidence.id),
+      }
+      if (planBinding) {
+        const drift = assessDrift({ binding: planBinding, ledger, project: summary.projectId })
+        specDrift = drift
+        report.spec = {
+          specRef, bindingDigest: planBinding.digest, stale: drift.stale, drift,
+        }
+      }
+      report.residualRisks = [
+        ...entries.filter((entry) => entry.trustLevel === 'untrusted' ||
+          ['UNKNOWN', 'INFERRED'].includes(entry.evidence.status)).map((entry) => ({
+          source: 'evidence',
+          detail: `${entry.evidence.id} is ${entry.evidence.status}/${entry.trustLevel}`,
+          evidenceIds: [entry.evidence.id],
+        })),
+        ...summary.tasks.filter((task) => ['FAILED', 'TIMED_OUT', 'BLOCKED', 'NEEDS_REPLAN'].includes(task.state))
+          .map((task) => ({ source: 'task', detail: `${task.id} is ${task.state}` })),
+      ]
+      if (unverified.length > 0) {
+        report.residualRisks.push({
+          source: 'verification',
+          detail: `${unverified.length} succeeded task(s) lack an independent host verifier record`,
+        })
+      }
+      if (specDrift?.stale) {
+        report.residualRisks.push({
+          source: 'spec',
+          detail: 'Bound evidence changed, expired or is missing; the plan must be revised before build/check/delivery',
+        })
+      }
+    } catch { /* report stays available without ledger enrichment */ }
     return {
       ok: true,
       workflowId: summary.workflowId,
@@ -614,6 +807,90 @@ export class ForgeService {
       format,
       report,
       ...(format === 'markdown' ? { rendered: renderWorkflowReport(report) } : {}),
+    }
+  }
+
+  /** Evidence ledger operations for workflow-backed evidence loops. */
+  async evidence(input = {}) {
+    if (this.#closed) return this.#closedResult()
+    if (!isObject(input)) return invalidArguments(['input must be an object'])
+    const action = input.action
+    if (!['append', 'list', 'search', 'verify', 'revisions'].includes(action)) {
+      return invalidArguments(['action must be one of append, list, search, verify, revisions'])
+    }
+    let store
+    try { store = this.#ensureStore() } catch (error) {
+      return { ok: false, error_code: 'STORE_UNAVAILABLE', error: safeMessage(error, this.#storePath) }
+    }
+    let project
+    if (input.workflowId !== undefined || input.planId !== undefined) {
+      const idInfo = readWorkflowId(input)
+      if (idInfo.error) return invalidArguments([idInfo.error])
+      let record
+      try { record = this.#loadRecord(idInfo.id) } catch (error) {
+        return { ok: false, error_code: 'WORKFLOW_LOAD_FAILED', error: safeMessage(error, this.#storePath) }
+      }
+      if (!record) return { ok: false, error_code: 'WORKFLOW_NOT_FOUND', error: 'Workflow not found' }
+      project = record.project
+    } else if (nonEmpty(input.projectId)) {
+      if (!store.getProject(input.projectId)) return { ok: false, error_code: 'PROJECT_NOT_FOUND', error: 'Project not found' }
+      project = input.projectId
+    } else {
+      return invalidArguments(['workflowId, planId or projectId is required'])
+    }
+    const ledger = new EvidenceLedger(store)
+    try {
+      if (action === 'append') {
+        const policy = decide({ action: 'evidence.record', capability: 'WRITE', scope: { projectId: project } })
+        if (policy.decision !== 'ALLOW') return { ok: false, error_code: policy.reason_code, decision: policy }
+        if (!isObject(input.evidence)) return invalidArguments(['evidence must be an object'])
+        let artifactHash = input.artifactHash
+        if (!nonEmpty(artifactHash)) {
+          if (input.artifactContent === undefined) {
+            return invalidArguments(['artifactHash or artifactContent is required'])
+          }
+          const content = typeof input.artifactContent === 'string'
+            ? input.artifactContent : JSON.stringify(input.artifactContent)
+          artifactHash = store.putArtifact(project, content, nonEmpty(input.mediaType) ? input.mediaType : 'application/octet-stream')
+        }
+        const visibility = input.visibility ?? 'internal-analysis'
+        if (!VISIBILITIES.includes(visibility)) return invalidArguments(['invalid evidence visibility'])
+        const entry = ledger.append(project, { ...input.evidence, project_id: project }, { visibility, artifactHash })
+        return { ok: true, evidence: entry }
+      }
+      if (action === 'verify') {
+        const policy = decide({ action: 'evidence.record', capability: 'WRITE', scope: { projectId: project } })
+        if (policy.decision !== 'ALLOW') return { ok: false, error_code: policy.reason_code, decision: policy }
+        if (!nonEmpty(input.evidenceId) || !nonEmpty(input.supportingId) ||
+            !nonEmpty(input.verifier) || !['confirmed', 'rejected'].includes(input.result)) {
+          return invalidArguments(['evidenceId, supportingId, verifier and result(confirmed|rejected) are required'])
+        }
+        const id = ledger.verify(project, input.evidenceId, input.supportingId, input.verifier, input.result)
+        return { ok: true, verificationId: id, evidence: ledger.get(project, input.evidenceId) }
+      }
+      const policy = decide({ action: 'evidence.read', capability: 'READ' })
+      if (policy.decision !== 'ALLOW') return { ok: false, error_code: policy.reason_code, decision: policy }
+      if (action === 'list') {
+        if (input.limit !== undefined && (!Number.isSafeInteger(input.limit) || input.limit < 1 || input.limit > 5000)) {
+          return invalidArguments(['limit must be an integer between 1 and 5000'])
+        }
+        const items = ledger.list(project, {
+          status: input.status, visibility: input.visibility, taskId: input.taskId, limit: input.limit ?? 1000,
+        })
+        return { ok: true, items, count: items.length }
+      }
+      if (action === 'search') {
+        const items = ledger.search(project, input.query, {
+          ...(input.limit !== undefined ? { limit: input.limit } : {}),
+          ...(input.visibility !== undefined ? { visibility: input.visibility } : {}),
+        })
+        return { ok: true, items, count: items.length }
+      }
+      if (!nonEmpty(input.evidenceId)) return invalidArguments(['evidenceId is required'])
+      const items = ledger.revisions(project, input.evidenceId)
+      return { ok: true, items, count: items.length }
+    } catch (error) {
+      return { ok: false, error_code: 'EVIDENCE_FAILED', error: safeMessage(error, this.#storePath) }
     }
   }
 
@@ -656,6 +933,8 @@ export class ForgeService {
     }
     this.#shutdownPromise = (async () => {
       if (pending.length > 0) await Promise.allSettled(pending)
+      let adapters = []
+      try { adapters = await this.#registry.shutdownAll() } catch { adapters = [{ name: '*', status: 'failed' }] }
       if (this.#ownsStore && this.#store !== null) {
         try {
           this.#store.close()
@@ -663,6 +942,7 @@ export class ForgeService {
         this.#store = null
       }
       this.#approvals.clear()
+      return { ok: true, adapters }
     })()
     return this.#shutdownPromise
   }

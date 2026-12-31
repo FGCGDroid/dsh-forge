@@ -9,7 +9,7 @@
 | Unit | 纯函数：Schema、状态机、策略、清单、报告、日志、错误 | 每次提交 | `tests/unit/*.test.mjs` |
 | Integration | 工具入口、CLI、fixtures | 每次 PR | `tests/integration/*.test.mjs` |
 | Security | §10.2 的 SEC-001~010 | **P0 必过** | `tests/security/sec.test.mjs` |
-| End-to-End | 与真实 DSH 会话联调 | Beta 前 | 未实现（插件未装入 profile） |
+| End-to-End | 与真实 DSH 会话联调 | Beta 前 | `tests/real-dsh/smoke.mjs`、`plugin-smoke.mjs`（本地模拟模型响应；真实模型未验证） |
 | Compatibility | DSH / Node / Windows / Linux | 发布前 | 见 `docs/RELEASE_CHECKLIST.md` |
 | Performance | 大文件、并发、内存峰值 | 建立基准 | 未建立 |
 
@@ -47,7 +47,7 @@ node --test --test-isolation=none tests/unit/*.test.mjs
 |---|---|---|
 | Unit | schema / task / policy / adapters / report / logging / errors | 见运行输出 |
 | Integration | tool / cli / fixtures | 见运行输出 |
-| Security | sec（SEC-001~010） | **10** |
+| Security | sec（SEC-001~010，含父级链接与审批 nonce） | **见运行输出** |
 
 > 具体数字以 `npm test` 的实时输出为准。本文件不写死会漂移的数字；
 > 若测试失败，**不得**把本节改成"通过"（规格 §10.3）。

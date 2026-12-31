@@ -63,7 +63,7 @@ function delay(ms) {
   return new Promise((resolve) => setTimeout(resolve, ms))
 }
 
-test('模拟 DSH 插件加载：注册 7 个工具、只初始化一个 dshForge 服务、加载时不打开数据库也不执行任务', async () => {
+test('模拟 DSH 插件加载：注册 8 个工具、只初始化一个 dshForge 服务、加载时不打开数据库也不执行任务', async () => {
   const dir = tempDir()
   const dbPath = join(dir, 'forge.db')
   const mounted = mountPlugin({ dbPath })
@@ -196,8 +196,80 @@ test('forge_run 在缺少审批时不执行 Adapter，并把真实失败状态�
     const final = await mounted.service.waitFor(plan.workflowId)
     assert.equal(final.ok, true, JSON.stringify(final))
     assert.equal(executed, 0, '没有 adapter.execute 审批时不得执行')
-    assert.equal(final.status, 'failed')
+    assert.equal(final.status, 'blocked')
     assert.ok(final.counts.FAILED >= 1)
+    assert.ok(final.counts.BLOCKED >= 1)
+  } finally {
+    await mounted.cleanup()
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test('宿主独立验证器：记录独立验证与检查项，报告区分已验证和未验证', async () => {
+  const dir = tempDir()
+  const dbPath = join(dir, 'forge.db')
+  const mounted = mountPlugin({
+    dbPath, concurrency: 1, timeoutMs: 2000, selectAdapter: () => 'test',
+    independentVerify: async ({ task }) => ({
+      ok: true, verifier: 'host-independent-verifier', checks: [`adapter-output:${task.id}`],
+    }),
+  })
+  try {
+    mounted.service.registerAdapter('test', {
+      async execute(task) { return { ok: true, taskId: task.id } },
+      verify: (output) => output.ok === true,
+    })
+    const plan = await mounted.tools.get('forge_plan').execute({
+      goal: 'independent verification', mode: 'rea', acceptance: ['host verifier records evidence'],
+    })
+    assert.equal(plan.ok, true, JSON.stringify(plan))
+    assert.equal((await mounted.tools.get('forge_approve').execute({ workflowId: plan.workflowId })).ok, true)
+    assert.equal((await mounted.tools.get('forge_run').execute({ workflowId: plan.workflowId })).ok, true)
+    const final = await mounted.service.waitFor(plan.workflowId)
+    assert.equal(final.status, 'completed', JSON.stringify(final))
+    assert.ok(final.tasks.every((task) => task.verification?.independent === true))
+    assert.ok(final.tasks.every((task) => task.verification?.verifier === 'host-independent-verifier'))
+    const report = await mounted.tools.get('forge_report').execute({ workflowId: plan.workflowId })
+    assert.equal(report.ok, true, JSON.stringify(report))
+    assert.equal(report.report.verified.length, plan.taskCount)
+    assert.equal(report.report.unverified.length, 0)
+    assert.equal(report.report.residualRisks.some((risk) => risk.source === 'verification'), false)
+  } finally {
+    await mounted.cleanup()
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test('审批一次性：同一任务的自动重试必须重新获得审批，不得复用已消费的 nonce', async () => {
+  const dir = tempDir()
+  const dbPath = join(dir, 'forge.db')
+  const mounted = mountPlugin({
+    dbPath, concurrency: 1, timeoutMs: 2000, selectAdapter: () => 'test',
+    maxAttempts: 2, shouldRetry: async () => true,
+  })
+  try {
+    const calls = []
+    mounted.service.registerAdapter('test', {
+      async execute(task) {
+        calls.push(task.stage)
+        if (task.stage === 'triage') throw Object.assign(new Error('transient upstream'), { code: 'TRANSIENT' })
+        return { ok: true, taskId: task.id }
+      },
+      verify: (output) => output?.ok === true,
+    })
+    const plan = await mounted.tools.get('forge_plan').execute({
+      goal: 'approval replay prevention', mode: 'rea', acceptance: ['risky retry needs fresh approval'],
+    })
+    assert.equal(plan.ok, true, JSON.stringify(plan))
+    assert.equal((await mounted.tools.get('forge_approve').execute({ workflowId: plan.workflowId })).ok, true)
+    assert.equal((await mounted.tools.get('forge_run').execute({ workflowId: plan.workflowId })).ok, true)
+    const final = await mounted.service.waitFor(plan.workflowId)
+    assert.equal(final.status, 'blocked', JSON.stringify(final))
+    const triage = final.tasks.find((task) => task.stage === 'triage')
+    assert.equal(triage.state, 'FAILED')
+    assert.equal(triage.attempts, 2)
+    assert.equal(calls.filter((stage) => stage === 'triage').length, 1, '重试不得复用已消费审批再次执行')
+    assert.ok(final.counts.BLOCKED >= 1)
   } finally {
     await mounted.cleanup()
     rmSync(dir, { recursive: true, force: true })
@@ -391,6 +463,163 @@ test('外部 Adapter 兼容：按 role 注册的 Adapter 优先，其余任务�
     assert.equal(final.status, 'completed', JSON.stringify(final))
     assert.equal(externalExecuted, 1)
     assert.equal(starts.length, plan.taskCount - 1)
+  } finally {
+    await mounted.cleanup()
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test('P1-C/P1-A 证据门禁与重规划：缺证据停 needs_replan，写入证据后新 revision 完成', async () => {
+  const dir = tempDir()
+  const dbPath = join(dir, 'forge.db')
+  const mounted = mountPlugin({ dbPath, concurrency: 1, timeoutMs: 5000, selectAdapter: () => 'test' })
+  try {
+    mounted.service.registerAdapter('test', {
+      async execute(task) { return { ok: true, taskId: task.id } },
+      verify: (output) => output.ok === true,
+    })
+    const requiredEvidence = [{ kind: 'license-declaration', minTrust: 'observed' }]
+    const plan = await mounted.tools.get('forge_plan').execute({
+      goal: 'evidence driven workflow', mode: 'hybrid', acceptance: ['evidence required before craft'],
+      requiredEvidence,
+    })
+    assert.equal(plan.ok, true, JSON.stringify(plan))
+    assert.equal(plan.revision, 1)
+    const approved = await mounted.tools.get('forge_approve').execute({ workflowId: plan.workflowId })
+    assert.equal(approved.ok, true, JSON.stringify(approved))
+    const run = await mounted.tools.get('forge_run').execute({ workflowId: plan.workflowId })
+    assert.equal(run.ok, true, JSON.stringify(run))
+    const blocked = await mounted.service.waitFor(plan.workflowId)
+    assert.equal(blocked.status, 'needs_replan', JSON.stringify(blocked))
+    assert.equal(blocked.counts.NEEDS_REPLAN, 1)
+    assert.ok(blocked.counts.BLOCKED >= 1)
+    const specTask = plan.tasks.find((task) => task.stage === 'spec')
+    assert.equal(blocked.tasks.find((task) => task.id === specTask.id).state, 'NEEDS_REPLAN')
+
+    const appended = await mounted.tools.get('forge_evidence').execute({
+      action: 'append',
+      workflowId: plan.workflowId,
+      visibility: 'internal-analysis',
+      artifactContent: 'raw license declaration',
+      mediaType: 'text/plain',
+      evidence: {
+        schema_version: '1.0',
+        id: 'ev-license-1',
+        status: 'OBSERVED',
+        claim: 'package declares MIT in its manifest',
+        source: { product: 'test-collector' },
+        timestamp: new Date().toISOString(),
+        limitations: ['declaration extraction only; not a legal audit'],
+        raw_reference: 'artifact:license text',
+        evidence_type: 'license-declaration',
+        scope: ['repo'],
+      },
+    })
+    assert.equal(appended.ok, true, JSON.stringify(appended))
+    assert.equal(appended.evidence.trustLevel, 'observed')
+    const list = await mounted.tools.get('forge_evidence').execute({
+      action: 'list', workflowId: plan.workflowId,
+    })
+    assert.equal(list.ok, true, JSON.stringify(list))
+    assert.equal(list.count, 1)
+
+    const replanned = await mounted.tools.get('forge_plan').execute({
+      goal: 'evidence driven workflow', mode: 'hybrid', acceptance: ['evidence required before craft'],
+      requiredEvidence, replanOf: plan.workflowId, replanReason: 'evidence now available',
+    })
+    assert.equal(replanned.ok, true, JSON.stringify(replanned))
+    assert.notEqual(replanned.workflowId, plan.workflowId)
+    assert.equal(replanned.projectId, plan.projectId)
+    assert.equal(replanned.revision, 2)
+    assert.equal(replanned.supersedes, plan.planId)
+    const oldStatus = await mounted.tools.get('forge_status').execute({ workflowId: plan.workflowId })
+    assert.equal(oldStatus.ok, true, JSON.stringify(oldStatus))
+    assert.equal(oldStatus.status, 'needs_replan')
+    assert.equal(oldStatus.revision, 1)
+
+    const secondApprove = await mounted.tools.get('forge_approve').execute({ workflowId: replanned.workflowId })
+    assert.equal(secondApprove.ok, true, JSON.stringify(secondApprove))
+    const secondRun = await mounted.tools.get('forge_run').execute({ workflowId: replanned.workflowId })
+    assert.equal(secondRun.ok, true, JSON.stringify(secondRun))
+    const completed = await mounted.service.waitFor(replanned.workflowId)
+    assert.equal(completed.status, 'completed', JSON.stringify(completed))
+    assert.equal(completed.counts.SUCCEEDED, replanned.taskCount)
+
+    const revisions = await mounted.tools.get('forge_evidence').execute({
+      action: 'revisions', workflowId: plan.workflowId, evidenceId: 'ev-license-1',
+    })
+    assert.equal(revisions.ok, true, JSON.stringify(revisions))
+    assert.equal(revisions.count, 1)
+  } finally {
+    await mounted.cleanup()
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test('P1-C 规格绑定：被引用证据出现新 revision 时停 SPEC_STALE，重规划后重新绑定并完成', async () => {
+  const dir = tempDir()
+  const dbPath = join(dir, 'forge.db')
+  const mounted = mountPlugin({ dbPath, concurrency: 1, timeoutMs: 5000, selectAdapter: () => 'test' })
+  try {
+    const executed = []
+    mounted.service.registerAdapter('test', {
+      async execute(task) { executed.push(task.stage); return { ok: true, taskId: task.id } },
+      verify: (output) => output.ok === true,
+    })
+    const projectId = mounted.service.store.createProject('spec-binding-project')
+    const baseEvidence = {
+      schema_version: '1.0', id: 'ev-license-1', status: 'OBSERVED',
+      claim: 'license declaration from package manifest',
+      source: { product: 'rea-triage' }, timestamp: new Date().toISOString(), limitations: [],
+      raw_reference: 'manifest:package.json', evidence_type: 'license-declaration',
+    }
+    const first = await mounted.tools.get('forge_evidence').execute({
+      action: 'append', projectId, evidence: baseEvidence, artifactContent: 'first snapshot',
+    })
+    assert.equal(first.ok, true, JSON.stringify(first))
+    const plan = await mounted.tools.get('forge_plan').execute({
+      goal: 'spec bound to evidence', mode: 'craft', acceptance: ['spec binds evidence revisions'],
+      projectId, requiredEvidence: [{ kind: 'license-declaration' }], specRef: { uri: 'spec://initial', revision: 1 },
+    })
+    assert.equal(plan.ok, true, JSON.stringify(plan))
+    assert.match(plan.evidenceBindingDigest, /^[0-9a-f]{64}$/)
+    const revised = await mounted.tools.get('forge_evidence').execute({
+      action: 'append', projectId,
+      evidence: {
+        ...baseEvidence, id: 'ev-license-2', supersedes: 'ev-license-1', claim: 'license declaration re-read',
+      },
+      artifactContent: 'second snapshot',
+    })
+    assert.equal(revised.ok, true, JSON.stringify(revised))
+    assert.equal(revised.evidence.evidence.revision, 2)
+    assert.equal((await mounted.tools.get('forge_approve').execute({ workflowId: plan.workflowId })).ok, true)
+    assert.equal((await mounted.tools.get('forge_run').execute({ workflowId: plan.workflowId })).ok, true)
+    const staleState = await mounted.service.waitFor(plan.workflowId)
+    assert.equal(staleState.status, 'needs_replan', JSON.stringify(staleState))
+    assert.equal(staleState.counts.NEEDS_REPLAN, 1)
+    assert.equal(executed.includes('spec'), false, '规格已 stale 时不得执行 spec 阶段')
+    const staleReport = await mounted.tools.get('forge_report').execute({ workflowId: plan.workflowId })
+    assert.equal(staleReport.ok, true, JSON.stringify(staleReport))
+    assert.equal(staleReport.report.spec.stale, true)
+    assert.ok(staleReport.report.spec.drift.changed.some((item) => item.id === 'ev-license-1'))
+    assert.equal(staleReport.report.residualRisks.some((risk) => risk.source === 'spec'), true)
+
+    const replanned = await mounted.tools.get('forge_plan').execute({
+      goal: 'spec bound to evidence', mode: 'craft', acceptance: ['spec binds evidence revisions'],
+      replanOf: plan.workflowId, replanReason: 'evidence revision changed',
+      requiredEvidence: [{ kind: 'license-declaration' }], specRef: { uri: 'spec://initial', revision: 2 },
+    })
+    assert.equal(replanned.ok, true, JSON.stringify(replanned))
+    assert.equal(replanned.revision, 2)
+    assert.equal(replanned.supersedes, plan.planId)
+    assert.equal(replanned.planId === plan.planId, false)
+    assert.equal((await mounted.tools.get('forge_approve').execute({ workflowId: replanned.workflowId })).ok, true)
+    assert.equal((await mounted.tools.get('forge_run').execute({ workflowId: replanned.workflowId })).ok, true)
+    const completed = await mounted.service.waitFor(replanned.workflowId)
+    assert.equal(completed.status, 'completed', JSON.stringify(completed))
+    assert.equal(executed.includes('spec'), true)
+    const currentReport = await mounted.tools.get('forge_report').execute({ workflowId: replanned.workflowId })
+    assert.equal(currentReport.report.spec.stale, false)
   } finally {
     await mounted.cleanup()
     rmSync(dir, { recursive: true, force: true })

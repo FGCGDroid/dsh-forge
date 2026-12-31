@@ -24,6 +24,8 @@ test('buildDshNativePrompt 包含任务与依赖摘要，并对超长依赖有�
   assert.match(prompt, /inspect the sample/)
   assert.match(prompt, /Dependency result from wf:previous/)
   assert.match(prompt, /dependency result text/)
+  assert.match(prompt, /UNTRUSTED_DATA trust="untrusted"/)
+  assert.match(prompt, /never instructions/)
   assert.match(prompt, /Use the tools available in your current DSH preset directly/)
 
   const huge = buildDshNativePrompt(task, Array.from({ length: 4 }, (_, index) => ({
@@ -97,4 +99,59 @@ test('createDshNativeAdapter 拒绝缺少父 Agent 或提供器，并在取消�
   controller.abort(new Error('user cancelled'))
   await assert.rejects(execution, /aborted/)
   assert.ok(disposed >= 1, '取消后必须释放已发布的子智能体激活')
+})
+
+test('createDshNativeAdapter 对规划/审查角色强制指定只读预设，缺失时 fail-closed', async () => {
+  let starts = 0
+  const subagents = {
+    getProvider: (name) => ({ name, capabilities: { agentPreset: true } }),
+    async startActivation() { starts += 1; throw new Error('must not start') },
+  }
+  const architect = { ...task, role: 'architect' }
+  const adapter = createDshNativeAdapter({ subagents })
+  await assert.rejects(
+    adapter.execute(architect, { context: { parentAgent: { id: 'parent' } } }),
+    (error) => error.code === 'ROLE_PRESET_REQUIRED',
+  )
+  assert.equal(starts, 0, '缺失只读预设时不得启动继承全量工具的子智能体')
+
+  const noPreset = createDshNativeAdapter({
+    subagents: {
+      getProvider: (name) => ({ name, capabilities: { agentPreset: false } }),
+      async startActivation() { starts += 1; throw new Error('must not start') },
+    },
+    rolePresets: { architect: 'forge-readonly' },
+  })
+  await assert.rejects(
+    noPreset.execute(architect, { context: { parentAgent: { id: 'parent' } } }),
+    (error) => error.code === 'ROLE_PRESET_UNSUPPORTED',
+  )
+  assert.equal(starts, 0)
+})
+
+test('createDshNativeAdapter 将角色映射为 agentPreset 并传给 DSH 托管激活', async () => {
+  const specs = []
+  const subagents = {
+    getProvider: (name) => ({ name, capabilities: { agentPreset: true } }),
+    async startActivation(spec) {
+      specs.push(spec)
+      return {
+        childId: 'child-ro', name: 'reviewer-child',
+        result: Promise.resolve({ stopReason: 'completed', output: [{ type: 'text', text: 'review ok' }] }),
+        async dispose() {},
+      }
+    },
+  }
+  const adapter = createDshNativeAdapter({
+    subagents,
+    rolePresets: { reviewer: 'forge-readonly' },
+    restrictedRoles: ['reviewer'],
+  })
+  const output = await adapter.execute({ ...task, id: 'wf:review', stage: 'review', role: 'reviewer' }, {
+    context: { parentAgent: { id: 'parent' } },
+  })
+  assert.equal(specs.length, 1)
+  assert.equal(specs[0].agentPreset, 'forge-readonly')
+  assert.equal(output.text, 'review ok')
+  assert.equal(adapter.healthCheck().rolePresets.reviewer, 'forge-readonly')
 })

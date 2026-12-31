@@ -22,15 +22,21 @@ export const TERMINAL_STATUSES = Object.freeze(['SUCCEEDED', 'REJECTED', 'CANCEL
 
 export const TRANSITIONS = Object.freeze({
   CREATED: ['VALIDATING', 'CANCELLED'],
-  VALIDATING: ['READY', 'REJECTED', 'FAILED'],
-  READY: ['RUNNING', 'CANCELLED'],
-  RUNNING: ['PAUSED', 'SUCCEEDED', 'FAILED', 'CANCELLED', 'NEEDS_APPROVAL'],
+  VALIDATING: ['READY', 'REJECTED', 'FAILED', 'NEEDS_REPLAN'],
+  READY: ['RUNNING', 'CANCELLED', 'BLOCKED', 'NEEDS_REPLAN', 'RETRY_WAIT'],
+  RUNNING: ['PAUSED', 'SUCCEEDED', 'FAILED', 'CANCELLED', 'NEEDS_APPROVAL',
+    'CANCEL_REQUESTED', 'TIMED_OUT', 'BLOCKED', 'NEEDS_REPLAN'],
   NEEDS_APPROVAL: ['RUNNING', 'REJECTED', 'CANCELLED'],
-  PAUSED: ['READY', 'RUNNING', 'CANCELLED'],
+  PAUSED: ['READY', 'RUNNING', 'CANCELLED', 'NEEDS_REPLAN'],
   SUCCEEDED: [],
-  FAILED: ['READY', 'CANCELLED'],
+  FAILED: ['READY', 'CANCELLED', 'RETRY_WAIT', 'NEEDS_REPLAN'],
   REJECTED: [],
   CANCELLED: [],
+  BLOCKED: ['READY', 'CANCELLED', 'NEEDS_REPLAN'],
+  CANCEL_REQUESTED: ['CANCELLED', 'FAILED', 'RUNNING', 'PAUSED', 'NEEDS_REPLAN'],
+  TIMED_OUT: ['CANCEL_REQUESTED', 'FAILED', 'NEEDS_REPLAN', 'READY', 'CANCELLED'],
+  RETRY_WAIT: ['READY', 'FAILED', 'CANCELLED'],
+  NEEDS_REPLAN: [],
 })
 
 /** 单个 Task 的状态历史 */
@@ -123,6 +129,13 @@ export function recordRun(state, run) {
 export function recoverable(state) {
   if (state.status === null) return { ok: false, reason: '任务尚未开始' }
   if (state.status === 'FAILED') return { ok: true, next: 'READY', note: '受控重试：创建新的 Run' }
+  if (state.status === 'RETRY_WAIT') return { ok: true, next: 'READY', note: '有限重试窗口已到，可创建新的 Run' }
+  if (state.status === 'BLOCKED') return { ok: true, next: 'READY', note: '依赖恢复后显式重新排队' }
+  if (state.status === 'TIMED_OUT') {
+    return { ok: true, next: 'READY', note: '仅在确认底层执行已停止后显式恢复；不得自动重试' }
+  }
+  if (state.status === 'NEEDS_REPLAN') return { ok: false, reason: '需要重新规划；旧计划不会被覆盖' }
+  if (state.status === 'CANCEL_REQUESTED') return { ok: false, reason: '取消请求仍在等待执行器确认' }
   if (isTerminal(state)) return { ok: false, reason: `终态 ${state.status} 不可恢复；如需重跑请新建任务` }
   return { ok: true, next: 'RUNNING', note: '从未完成状态继续；同一步骤必须幂等，否则新建 Run' }
 }

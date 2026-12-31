@@ -67,9 +67,11 @@ if (!Array.isArray(doc)) {
   if (inserts.length !== 1) errors.push(`应当只有 1 个 insert 行，实际 ${inserts.length}`)
   else {
     const rows = Array.isArray(inserts[0].insert) ? inserts[0].insert : [inserts[0].insert]
-    // 必须两行：预设行 + 挂载本包 Host 插件的行。
+    // 必须有主预设行与挂载本包 Host 插件的行；只读预设行可选。
     // 只插预设 = 预设能显示但工具注册不上（1.0.0/1.0.1 的真实缺陷）。
-    if (rows.length !== 2) errors.push(`insert 应当有 2 行（预设 + 本包 Host 插件），实际 ${rows.length}`)
+    if (rows.length !== 2 && rows.length !== 3) {
+      errors.push(`insert 应当有 2 或 3 行（主预设 + 可选只读预设 + 本包 Host 插件），实际 ${rows.length}`)
+    }
 
     const hostRow = rows.find((row) => row?.id === 'dsh-forge-host')
     if (hostRow === undefined) errors.push('缺少 dsh-forge-host 行：本包 Host 插件不会被挂载，forge 工具注册不上')
@@ -84,6 +86,22 @@ if (!Array.isArray(doc)) {
     if (typeof config.name !== 'string' || config.name.trim() === '') errors.push('预设缺 name')
     if (!Number.isInteger(config.order)) errors.push('预设缺 order（必须是整数）')
     if (!Array.isArray(config.plugins)) errors.push('预设缺 plugins 数组')
+
+    const readonly = rows.find((row) => row?.id === 'preset-forge-readonly')
+    if (readonly !== undefined) {
+      if (readonly.name !== '@deepseek-ai/dsh-agent-preset') errors.push('只读预设行 name 不对')
+      const roConfig = readonly.config ?? {}
+      if (roConfig.id !== 'forge-readonly') errors.push(`只读预设 id 应为 forge-readonly，实际 ${JSON.stringify(roConfig.id)}`)
+      if (!Array.isArray(roConfig.plugins)) errors.push('只读预设缺 plugins 数组')
+      const forbidden = (roConfig.plugins ?? []).filter((row) => /tool-(bash|pwsh|web)|fs-write|sandbox/.test(String(row?.name ?? '')) ||
+        /tool-(bash|pwsh|web)/.test(String(row?.id ?? '')))
+      if (forbidden.length > 0) errors.push('只读预设不得包含命令执行、文件写入或网络工具')
+      const fsRow = (roConfig.plugins ?? []).find((row) => row?.name === '@deepseek-ai/dsh-tool-fs')
+      if (fsRow?.config?.read !== true || fsRow?.config?.write !== false || fsRow?.config?.edit !== false ||
+          fsRow?.config?.applyPatch !== false) {
+        errors.push('只读预设的 tool-fs 必须只读（read=true, write/edit/applyPatch=false）')
+      }
+    }
 
     const pluginRows = Array.isArray(config.plugins) ? config.plugins : []
     notes.push(`预设行数：${pluginRows.length}`)

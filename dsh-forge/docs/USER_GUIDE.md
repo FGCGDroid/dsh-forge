@@ -7,7 +7,7 @@
 
 - 逆向分析 → `dsh-rea-workbench`
 - 净室复刻 → `dsh-craft-anything-mode`
-- 本插件 → 合集预设 + 旧 `forge` 契约工具 + 6 个编排工具（`forge_plan / run / status / approve / cancel / report`）+ Shared Core
+- 本插件 → 合集预设 + 只读规划/审查预设 + 旧 `forge` 契约工具 + 7 个编排工具（`forge_plan / run / status / approve / cancel / report / evidence`）+ Shared Core
 
 ## 2. 安装
 
@@ -51,7 +51,9 @@ pnpm add link:<本目录绝对路径>
 { "workflowId": "..." }   // forge_status / forge_cancel / forge_report
 ```
 
-如果当前 DSH 提供 `subagents` 服务（已在 DSH 0.4.1-alpha.1 验证），`apply()` 会自动注册 `dsh-native`，`forge_run` 直接在当前会话下启动托管子智能体执行任务，**不需要先注册外部 Adapter 或启动外部应用**；子智能体沿用当前 DSH 预设、工具和模型。宿主仍可按 `role` 调用 `dshForge.registerAdapter(name, adapter)` 注册可信外部 Adapter，注册后会优先于 `dsh-native`。若宿主没有 `subagents` 服务且没有注册 Adapter，任务会失败，不会假装执行。工作流状态持久化在 `$DSH_HOME/forge/forge.db`。
+如果当前 DSH 提供 `subagents` 服务（已在 DSH 0.4.1-alpha.1 验证），`apply()` 会自动注册 `dsh-native`，`forge_run` 直接在当前会话下启动托管子智能体执行任务，**不需要先注册外部 Adapter 或启动外部应用**；`architect / reviewer / evidence-analyst` 默认使用只读的 `forge-readonly` 预设，缺失时拒绝启动，其他角色沿用当前 DSH 预设和模型。宿主仍可按 `role` 调用 `dshForge.registerAdapter(name, adapter)` 注册可信外部 Adapter，注册后会优先于 `dsh-native`。若宿主没有 `subagents` 服务且没有注册 Adapter，任务会失败，不会假装执行。工作流状态持久化在 `$DSH_HOME/forge/forge.db`。
+
+证据需求通过 `forge_plan` 的 `requiredEvidence` 声明；证据不足时 spec/build/check/review/deliver 阶段在 adapter 执行前失败并进入 `needs_replan`。用 `forge_evidence` 追加证据（`supersedes` 写新 revision）；被计划绑定的证据变化或过期时，后续受门禁阶段进入 `SPEC_STALE`。修正后使用 `forge_plan` 的 `replanOf + replanReason` 建新 revision，旧计划保留。
 
 ## 4. 常见问题
 
@@ -59,8 +61,7 @@ pnpm add link:<本目录绝对路径>
 旧 `forge action=task` 只记录状态迁移并写审计；新的 `forge_run` 会启动统一 Runtime，只执行属于该计划的任务。默认由 DSH 原生 `dsh-native` 在当前会话下启动托管子智能体完成实际工作（每个任务仍需先由 `forge_approve` 确认）；如果宿主按 `role` 注册了外部 Adapter，则优先用该 Adapter。
 
 **Q：为什么 `project.init` 总被要求审批？**
-它是写操作且已登记为需审批动作。用 `forge action=policy input.kind=grant` 签发一次性审批，
-参数一变审批即失效。
+它是写操作且已登记为需审批动作。审批只能由受信宿主签发；模型面旧的 `forge action=policy input.kind=grant` 已返回 `POLICY_HOST_ONLY`。工作流使用 `forge_approve`（经 DSH 用户确认）签发绑定任务参数的一次性审批，参数一变即失效。
 
 **Q：报告为什么没有风险总分？**
 规格明确禁止"用缺乏依据的总分掩盖风险"。报告给的是每条 finding 的严重度 + 证据状态。

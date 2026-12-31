@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { chmod, mkdtemp, mkdir, readFile, rm, writeFile } from 'node:fs/promises'
+import { mkdtemp, mkdir, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { createContainerBuildAdapter } from '../../src/adapters/container-build.js'
@@ -11,8 +11,6 @@ try {
   const buildRoot = join(root, 'build'), studyRoot = join(root, 'study'), app = join(buildRoot, 'app')
   await mkdir(app, { recursive: true })
   await mkdir(studyRoot)
-  // Only this disposable test directory is writable by the container's unprivileged UID.
-  await chmod(app, 0o777)
   await writeFile(join(app, 'input.txt'), 'public')
   await writeFile(join(studyRoot, 'private.txt'), 'private')
   const script = [
@@ -21,7 +19,7 @@ try {
     "assert.equal(fs.existsSync('/study/private.txt'),false)",
     "assert.throws(()=>fs.writeFileSync('/etc/forge-test','x'))",
     "assert.ok(Object.values(os.networkInterfaces()).flat().every(x=>x.internal))",
-    "fs.writeFileSync('/work/output.txt','verified')",
+    "fs.writeFileSync('/out/output.txt','verified')",
   ].join(';')
   const adapter = createContainerBuildAdapter({
     image, buildRoot, studyRoot, authorize: () => true,
@@ -30,6 +28,7 @@ try {
   assert.equal((await adapter.healthCheck()).available, true)
   const result = await adapter.execute('test')
   assert.equal(result.exitCode, 0, result.stderr)
-  assert.equal(await readFile(join(app, 'output.txt'), 'utf8'), 'verified')
+  assert.equal(adapter.verify(result), true)
+  assert.ok(result.artifacts.some((artifact) => artifact.path === 'output.txt' && artifact.size === 8))
   console.log('Local container isolation smoke test passed')
 } finally { await rm(root, { recursive: true, force: true }) }

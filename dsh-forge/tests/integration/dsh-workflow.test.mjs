@@ -52,8 +52,10 @@ test('timeouts abort adapter work and do not mark it successful', async () => {
     const result = await runReadyTasks({ store, project, registry, selectAdapter: () => 'slow',
       authorize: () => true, timeoutMs: 20 })
     assert.equal(aborted, true)
-    assert.equal(result[0].state, 'failed')
-    assert.equal(store.getTaskState(project, 'a').status, 'FAILED')
+    assert.equal(result[0].state, 'timed_out')
+    assert.equal(result[0].cancelConfirmed, false)
+    assert.equal(store.getTaskState(project, 'a').status, 'TIMED_OUT')
+    assert.equal(store.getTaskState(project, 'a').uncertain, true)
   } finally { store.close() }
 })
 

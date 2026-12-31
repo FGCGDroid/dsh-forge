@@ -6,14 +6,28 @@
  */
 
 import { realpathSync } from 'node:fs'
-import { isAbsolute, relative, resolve, sep } from 'node:path'
+import { basename, dirname, isAbsolute, relative, resolve, sep } from 'node:path'
 
-/** 规范化成真实路径（解析符号链接）；不存在时回退到 resolve */
+/** 规范化成真实路径（解析符号链接）；目标不存在时解析最近的已存在祖先，防止父级链接逃逸 */
 export function realPath(path, base = process.cwd()) {
   const absolute = isAbsolute(path) ? path : resolve(base, path)
   try {
     return realpathSync(absolute)
-  } catch {
+  } catch (error) {
+    if (error?.code !== 'ENOENT') return absolute
+    let cursor = absolute
+    const suffix = []
+    for (let depth = 0; depth < 64; depth++) {
+      const parent = dirname(cursor)
+      if (parent === cursor) return absolute
+      suffix.unshift(basename(cursor))
+      cursor = parent
+      try {
+        return resolve(realpathSync(cursor), ...suffix)
+      } catch (ancestorError) {
+        if (ancestorError?.code !== 'ENOENT') return absolute
+      }
+    }
     return absolute
   }
 }

@@ -19,6 +19,7 @@ export const EVIDENCE_STATUSES = Object.freeze(['OBSERVED', 'DERIVED', 'INFERRED
 export const TASK_STATUSES = Object.freeze([
   'CREATED', 'VALIDATING', 'READY', 'RUNNING',
   'NEEDS_APPROVAL', 'PAUSED', 'SUCCEEDED', 'FAILED', 'REJECTED', 'CANCELLED',
+  'BLOCKED', 'CANCEL_REQUESTED', 'TIMED_OUT', 'RETRY_WAIT', 'NEEDS_REPLAN',
 ])
 
 /** Adapter 生命周期阶段（§7.1） */
@@ -140,6 +141,11 @@ export function evidence(input) {
   if (!isObject(input.source) || !nonEmpty(input.source.product)) errors.push('source.product 不能为空')
   if (!nonEmpty(input.timestamp)) errors.push('缺少 timestamp')
   if (!Array.isArray(input.limitations)) errors.push('limitations 必须是数组')
+  if (input.scope !== undefined && !Array.isArray(input.scope)) errors.push('scope 必须是数组')
+  if (input.related_task_ids !== undefined && !Array.isArray(input.related_task_ids)) errors.push('related_task_ids 必须是数组')
+  if (input.revision !== undefined && (!Number.isSafeInteger(input.revision) || input.revision < 1)) {
+    errors.push('revision 必须是正整数')
+  }
 
   if (input.status === 'OBSERVED' && !nonEmpty(input.location?.path) && !nonEmpty(input.raw_reference)) {
     errors.push('OBSERVED 必须有 location.path 或 raw_reference（直接观测/原始记录）')
@@ -181,6 +187,15 @@ export function evidence(input) {
     ...(Array.isArray(input.alternatives) ? { alternatives: input.alternatives } : {}),
     ...(Array.isArray(input.verification) ? { verification: input.verification } : {}),
     ...(nonEmpty(input.missing) ? { missing: input.missing } : {}),
+    ...(nonEmpty(input.kind) ? { kind: input.kind } : {}),
+    ...(nonEmpty(input.source_ref) ? { source_ref: input.source_ref } : {}),
+    ...(nonEmpty(input.collected_at) ? { collected_at: input.collected_at } : {}),
+    ...(Array.isArray(input.scope) ? { scope: input.scope } : {}),
+    ...(Array.isArray(input.related_task_ids) ? { related_task_ids: input.related_task_ids } : {}),
+    ...(nonEmpty(input.expires_at) ? { expires_at: input.expires_at } : {}),
+    ...(nonEmpty(input.supersedes) ? { supersedes: input.supersedes } : {}),
+    ...(Number.isSafeInteger(input.revision) ? { revision: input.revision } : {}),
+    ...(nonEmpty(input.content_hash) ? { content_hash: input.content_hash } : {}),
   })
 }
 

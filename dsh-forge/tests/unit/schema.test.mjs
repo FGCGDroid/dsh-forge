@@ -42,7 +42,7 @@ test('§5.4 版本兼容：主版本必须一致', () => {
 
 test('枚举与规格一致', () => {
   assert.deepEqual([...EVIDENCE_STATUSES], ['OBSERVED', 'DERIVED', 'INFERRED', 'UNKNOWN'])
-  assert.equal(TASK_STATUSES.length, 10)
+  assert.equal(TASK_STATUSES.length, 15)
   assert.deepEqual([...ADAPTER_CAPABILITIES], ['READ', 'WRITE', 'EXECUTE', 'NETWORK', 'SYSTEM'])
   assert.deepEqual([...ADAPTER_LIFECYCLE], [
     'initialize', 'healthCheck', 'describeCapabilities', 'validateInput',

@@ -1,6 +1,6 @@
 # 深锻 · Forge
 
-Forge 提供软件研究与独立重建的共享核心、证据账本和 DSH 调度接口。现有 `forge` 预设工具继续提供契约、策略和报告操作。工作流持久化与 DSH 原生子智能体调度通过下列模块接口接入。
+Forge 提供软件研究与独立重建的共享核心、证据账本和 DSH 调度接口。现有 `forge` 预设工具继续提供契约、策略和报告操作；工作流使用 15 态任务机、失败传播、可确认取消、证据 revision/重规划、审批绑定与独立宿主验证记录。
 
 ## 快速检查
 
@@ -20,34 +20,35 @@ DSH 测试使用固定版本的真实 Agent 和本地模拟模型响应，无需
 
 | 导出 | 用途 |
 |---|---|
-| `dsh-forge/durable-store` | SQLite 任务、租约、产物、事件和检查点 |
-| `dsh-forge/evidence-ledger` | 证据记录、检索、关系遍历和独立验证引用 |
+| `dsh-forge/durable-store` | SQLite 任务、租约、依赖失败传播、重试退避、产物、事件和带 revision 的检查点 |
+| `dsh-forge/evidence-ledger` | 证据记录、检索、关系遍历、revision/supersedes 链和独立验证引用 |
 | `dsh-forge/planner`、`dsh-forge/plan-validator`、`dsh-forge/dsh-workflow` | REA、Craft、Hybrid 计划、统一 DAG 校验（持久化前强制）及受控 DSH 调度 |
 | `dsh-forge/forge-service` | 插件级 `ForgeService` 单例：统一装配 Planner / PlanValidator / DurableStore / Runtime / AdapterRegistry，供 DSH 编排工具共享 |
-| `dsh-forge/dsh-native` | DSH 原生执行器：通过 `ctx.subagents` 启动托管子智能体，沿用当前 DSH 预设、工具与模型；不依赖外部应用 |
+| `dsh-forge/dsh-native` | DSH 原生执行器：通过 `ctx.subagents` 启动托管子智能体；规划/审查/证据分析角色强制只读预设，依赖结果按不可信数据传入 |
 | `dsh-forge/rea` | 本地文件初筛、结构元数据及版本比较 |
 | `dsh-forge/craft-prepare`、`dsh-forge/build-contract` | 规格检查和证据交接 |
 | `dsh-forge/dsh-rea` | 经授权调用宿主已注册的 REA 工具 |
-| `dsh-forge/container-build` | 使用本地固定镜像执行隔离构建检查 |
+| `dsh-forge/container-build` | 使用本地固定镜像执行隔离构建检查；`/work` 只读、专用 `/out` 导出并在宿主侧重验路径/大小/类型/哈希 |
 
 模块调用示例和限制见 [持久化与调度](docs/DURABLE_CORE.md)、[引擎迁移记录](docs/ENGINE_MIGRATION.md) 和 [隔离构建](docs/CONTAINER_BUILD.md)。
 
 DSH 工具入口（均由同一个 `ForgeService` 实例处理，旧 `forge` 工具保留兼容）：
 
-- `forge_plan`：生成并校验计划，持久化计划、任务与工作流元数据（`workflowId = planId`）。
-- `forge_run`：启动统一 Runtime，立即返回 `workflowId / planId / running`；宿主提供 `subagents` 服务时默认由当前 DSH 会话下的托管子智能体执行（`adapterName=dsh-native`），沿用当前预设、工具与模型。宿主按 `role` 注册的外部 Adapter 优先；每次任务执行仍需审批。
+- `forge_plan`：生成并校验计划，持久化计划、任务与工作流元数据（`workflowId = planId`）；支持 `requiredEvidence`、`specRef`、`replanOf` 与 `replanReason`，新 revision 不会覆盖旧计划。
+- `forge_run`：启动统一 Runtime，立即返回 `workflowId / planId / running`；宿主提供 `subagents` 服务时默认由当前 DSH 会话下的托管子智能体执行（`adapterName=dsh-native`）。规划、审查、证据分析角色使用只读预设（默认 `forge-readonly`），其他角色沿用当前预设；依赖结果明确标为不可信数据。宿主按 `role` 注册的外部 Adapter 优先；每次任务执行仍需审批。
 - `forge_status`：按 `workflowId` 或 `planId` 查询持久化状态与任务状态。
-- `forge_approve`：为工作流的 adapter 执行签发限时、绑定 scope 的审批；DSH 宿主在 `tools/pre-execute` 上要求用户确认后才会执行该工具。
+- `forge_approve`：为工作流的 adapter 执行签发限时、绑定 `project / taskId / taskHash / adapterName / attempt` 的审批；DSH 宿主在 `tools/pre-execute` 上要求用户确认后才会执行该工具，一次审批只消费一次。模型面旧 `forge` 的 `policy kind=grant` 已拒绝签发。
 - `forge_cancel`：向活动 Runtime 发出取消请求，返回 `cancel_requested` 且 `terminated:false`；实际停止状态以 `forge_status` 为准。
-- `forge_report`：输出工作流编排报告（任务状态、计数与限制说明），不替代独立验证、证据台账校验或产物审计。
+- `forge_report`：输出任务状态、证据与可信等级统计、规格/证据绑定漂移、已验证/未验证任务及残余风险；不替代独立验证、证据台账校验或产物审计。宿主可在 `ForgeService` 注入 `independentVerify`，未注入时报告如实列为未验证。
+- `forge_evidence`：追加证据、写入 supersedes revision、查询/检索/修订历史，并用独立支持证据验证；证据不足会使受门禁阶段停为 `needs_replan`，被绑定证据变化或过期会停为 `SPEC_STALE`。
 
 工作流默认持久化到 `$DSH_HOME/forge/forge.db`（可用 `DSH_FORGE_DB` 或插件配置 `dbPath` 覆盖）。插件加载只注册服务、工具与原生 Adapter，不打开数据库、不自动执行任务；卸载时停止领取新任务、请求取消活动执行并等待其落盘后关闭连接。若宿主没有 `subagents` 服务，则仍使用宿主显式注册的外部 Adapter，不会假装任务已执行。
 
 ## 安全与兼容性
 
-宿主负责提供可信的权限配置、输入筛选、审批与结果验证。应用层路径检查无法限制任意宿主进程。容器接口需要可信的本地 Docker 服务和预先加载的固定镜像，默认不会下载镜像。实际容器隔离验收需在具备该环境的机器上运行。
+宿主负责提供可信的权限配置、输入筛选、审批与结果验证。应用层路径检查无法限制任意宿主进程。`forge-readonly` 预设由本包 patch 插入；宿主需确保升级后重新应用 patch，否则严格角色隔离会在缺失预设时拒绝启动该角色。容器接口需要可信的本地 Docker 服务和预先加载的固定镜像，默认不会下载镜像。实际容器隔离验收需在具备该环境的机器上运行。
 
-当前本地静态分析不执行样本。复杂反编译、动态分析和协议分析由当前 DSH 预设中的工具或宿主注册的执行器完成；插件自身不调用 Ghidra/JADX/Frida/Playwright 等外部应用，子智能体实际使用的工具受当前 DSH 预设与权限约束。现有预设工具不会在加载时自动开启执行。功能覆盖和未完成项见 [架构验收记录](docs/FORGE_2_ACCEPTANCE.md)。
+当前本地静态分析不执行样本。复杂反编译、动态分析和协议分析由当前 DSH 预设中的工具或宿主注册的执行器完成；插件自身不调用 Ghidra/JADX/Frida/Playwright 等外部应用，子智能体实际使用的工具受角色预设与权限约束。现有预设工具不会在加载时自动开启执行。功能覆盖和未完成项见 [架构验收记录](docs/FORGE_2_ACCEPTANCE.md)。
 
 ## 安装与贡献
 

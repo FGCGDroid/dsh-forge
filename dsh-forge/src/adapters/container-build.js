@@ -1,14 +1,25 @@
 import { execFile } from 'node:child_process'
+import { createHash, randomUUID } from 'node:crypto'
+import { chmod, lstat, mkdtemp, readdir, readFile, realpath, rm } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { extname, isAbsolute, join, relative, sep } from 'node:path'
 import { promisify } from 'node:util'
-import { randomUUID } from 'node:crypto'
-import { lstat, readdir, realpath } from 'node:fs/promises'
-import { isAbsolute, relative, sep } from 'node:path'
 
 const exec = promisify(execFile)
 const contains = (root, path) => {
   const rel = relative(root, path)
   return rel === '' || (!isAbsolute(rel) && rel !== '..' && !rel.startsWith('..' + sep))
 }
+const sha256 = (bytes) => createHash('sha256').update(bytes).digest('hex')
+const DEFAULT_ARTIFACT_TYPES = Object.freeze(['.json', '.txt', '.log', '.xml', '.md', '.csv'])
+const MEDIA_TYPES = Object.freeze({
+  '.json': 'application/json',
+  '.txt': 'text/plain',
+  '.log': 'text/plain',
+  '.xml': 'application/xml',
+  '.md': 'text/markdown',
+  '.csv': 'text/csv',
+})
 
 // Reject links and special files before exposing the application directory to the container.
 async function inspectTree(root) {
@@ -26,16 +37,76 @@ async function inspectTree(root) {
   }
 }
 
+/**
+ * Host-side artifact verification. Never trust container-reported metadata:
+ * enumerate the exported tree with lstat, reject links/special files and
+ * over-budget entries, then hash every allowed regular file.
+ */
+export async function verifyArtifacts(root, limits = {}) {
+  const maxBytes = limits.maxArtifactBytes ?? 8 * 1024 * 1024
+  const maxTotalBytes = limits.maxArtifactTotalBytes ?? 32 * 1024 * 1024
+  const maxFiles = limits.maxArtifactFiles ?? 200
+  const allowed = limits.allowedArtifactTypes ?? DEFAULT_ARTIFACT_TYPES
+  const rootReal = await realpath(root)
+  const rootInfo = await lstat(rootReal)
+  if (!rootInfo.isDirectory() || rootInfo.isSymbolicLink()) throw new Error('Invalid artifact output directory')
+  const pending = [rootReal]
+  const manifest = []
+  let files = 0
+  let total = 0
+  while (pending.length) {
+    const path = pending.pop()
+    const info = await lstat(path)
+    if (info.isSymbolicLink() || (!info.isDirectory() && !info.isFile()) || (info.isFile() && info.nlink > 1)) {
+      throw new Error('Artifact links and special files are forbidden')
+    }
+    if (info.isDirectory()) {
+      for (const entry of await readdir(path, { withFileTypes: true })) pending.push(join(path, entry.name))
+      continue
+    }
+    files += 1
+    if (files > maxFiles) throw new Error('Artifact file count limit exceeded')
+    if (info.size > maxBytes) throw new Error('Artifact file size limit exceeded')
+    total += info.size
+    if (total > maxTotalBytes) throw new Error('Artifact total size limit exceeded')
+    const extension = extname(path).toLowerCase()
+    if (!allowed.includes(extension)) throw new Error(`Artifact type is not allowed: ${extension || '(none)'}`)
+    const bytes = await readFile(path)
+    if (bytes.length !== info.size) throw new Error('Artifact changed during export')
+    manifest.push({
+      path: relative(rootReal, path).split(sep).join('/'),
+      size: bytes.length,
+      sha256: sha256(bytes),
+      mediaType: MEDIA_TYPES[extension] ?? 'application/octet-stream',
+    })
+  }
+  manifest.sort((a, b) => a.path.localeCompare(b.path))
+  return manifest
+}
+
 /** Run host-defined build checks in a local, network-disabled container. */
 export function createContainerBuildAdapter({ image, buildRoot, studyRoot, operations, authorize,
   dockerPath = 'docker', timeoutMs = 120000, maxOutputBytes = 1024 * 1024,
-  invoke = (file, args, options) => exec(file, args, options) }) {
+  invoke = (file, args, options) => exec(file, args, options), audit = async () => {},
+  artifactRoot = tmpdir(), maxArtifactBytes = 8 * 1024 * 1024,
+  maxArtifactTotalBytes = 32 * 1024 * 1024, maxArtifactFiles = 200,
+  allowedArtifactTypes = DEFAULT_ARTIFACT_TYPES }) {
   if (typeof image !== 'string' || !/^[a-z0-9][a-z0-9./:_-]*@sha256:[a-f0-9]{64}$/.test(image) ||
-      typeof authorize !== 'function' || !operations || typeof operations !== 'object' ||
+      typeof authorize !== 'function' || typeof audit !== 'function' || !operations || typeof operations !== 'object' ||
+      typeof buildRoot !== 'string' || typeof studyRoot !== 'string' || typeof artifactRoot !== 'string' ||
       !Number.isSafeInteger(timeoutMs) || timeoutMs < 1 || timeoutMs > 3600000 ||
-      !Number.isSafeInteger(maxOutputBytes) || maxOutputBytes < 1024 || maxOutputBytes > 16 * 1024 * 1024) {
+      !Number.isSafeInteger(maxOutputBytes) || maxOutputBytes < 1024 || maxOutputBytes > 16 * 1024 * 1024 ||
+      !Number.isSafeInteger(maxArtifactBytes) || maxArtifactBytes < 1 || maxArtifactBytes > 256 * 1024 * 1024 ||
+      !Number.isSafeInteger(maxArtifactTotalBytes) || maxArtifactTotalBytes < maxArtifactBytes ||
+      maxArtifactTotalBytes > 1024 * 1024 * 1024 ||
+      !Number.isSafeInteger(maxArtifactFiles) || maxArtifactFiles < 1 || maxArtifactFiles > 10000) {
     throw new Error('Pinned image, operations, authorization and valid limits are required')
   }
+  if (!Array.isArray(allowedArtifactTypes) || allowedArtifactTypes.length === 0 ||
+      allowedArtifactTypes.some((item) => typeof item !== 'string' || !/^\.[a-z0-9]{1,16}$/.test(item))) {
+    throw new Error('allowedArtifactTypes must be a non-empty list of lowercase extensions')
+  }
+  const allowedTypes = [...allowedArtifactTypes]
   const commands = new Map()
   for (const [name, argv] of Object.entries(operations)) {
     if (!/^[a-z][a-z0-9-]{0,63}$/.test(name) || !Array.isArray(argv) || !argv.length ||
@@ -67,28 +138,64 @@ export function createContainerBuildAdapter({ image, buildRoot, studyRoot, opera
     async healthCheck() {
       try {
         await run(['version', '--format', '{{.Server.Version}}'])
-        await run(['image', 'inspect', '--format', '{{.Id}}', image])
+        const inspected = await run(['image', 'inspect', '--format', '{{.Id}}', image])
+        const expected = image.slice(image.lastIndexOf('@sha256:') + '@sha256:'.length)
+        const observed = String(inspected?.stdout ?? '').trim()
+        if (observed !== 'sha256:' + expected && observed !== expected) {
+          throw new Error('Container image digest mismatch')
+        }
         return { available: true }
       } catch { return { available: false } }
     },
+    verify(output) {
+      return output !== null && typeof output === 'object' && output.exitCode === 0 &&
+        Array.isArray(output.artifacts) && output.artifacts.every((item) =>
+          typeof item?.path === 'string' && !item.path.includes('..') && /^[a-f0-9]{64}$/.test(item.sha256 ?? '') &&
+          Number.isSafeInteger(item.size) && item.size >= 0)
+    },
     async execute(operation, { signal } = {}) {
       const argv = commands.get(operation)
-      if (!argv || await authorize({ operation, image, buildRoot, studyRoot }) !== true) throw new Error('Build operation denied')
+      if (!argv || await authorize({
+        operation, image, buildRoot, studyRoot,
+        argv: [...argv], argvHash: sha256(JSON.stringify(argv)),
+      }) !== true) throw new Error('Build operation denied')
       if (signal?.aborted) throw new Error('Build operation aborted')
       const app = await workspace()
+      const artifactBase = await realpath(artifactRoot)
+      const baseInfo = await lstat(artifactBase)
+      if (!baseInfo.isDirectory() || baseInfo.isSymbolicLink()) throw new Error('Invalid artifact root')
+      const outputDir = await mkdtemp(join(artifactBase, 'forge-out-'))
+      if (outputDir.includes(',') || contains(app, outputDir)) {
+        await rm(outputDir, { recursive: true, force: true })
+        throw new Error('Invalid isolated output directory')
+      }
+      // The container UID (65532) must be able to write only this dedicated export directory.
+      try { await chmod(outputDir, 0o777) } catch { /* Windows bind mounts use host ACLs */ }
       const name = 'forge-build-' + randomUUID()
       const timeout = AbortSignal.timeout(timeoutMs)
       const active = signal ? AbortSignal.any([signal, timeout]) : timeout
       let created = false
+      let attempted = false
+      const record = async (event, detail = {}) => {
+        try { await audit({ adapter: 'container-build', event, operation, name, ...detail }) } catch { /* audit must not hide the build result */ }
+      }
       try {
-        await run(['create', '--name', name, '--pull=never', '--network=none', '--read-only', '--cap-drop=ALL',
+        attempted = true
+        await run(['create', '--name', name, '--label', 'forge.managed=' + name, '--pull=never', '--network=none', '--read-only', '--cap-drop=ALL',
           '--security-opt=no-new-privileges', '--pids-limit=128', '--memory=1g', '--cpus=2', '--user=65532:65532',
-          '--tmpfs', '/tmp:rw,noexec,nosuid,size=128m', '--mount', 'type=bind,source=' + app + ',target=/work',
+          '--tmpfs', '/tmp:rw,noexec,nosuid,size=128m',
+          '--mount', 'type=bind,source=' + app + ',target=/work,readonly',
+          '--mount', 'type=bind,source=' + outputDir + ',target=/out',
           '--workdir=/work', '--entrypoint', argv[0], image, ...argv.slice(1)], active)
         created = true
+        await record('created')
         let output
-        try { output = await run(['start', '--attach', name], active, timeoutMs) }
+        try {
+          output = await run(['start', '--attach', name], active, timeoutMs)
+          await record('started')
+        }
         catch (error) {
+          await record('start_failed', { error: String(error?.message ?? error) })
           if (active.aborted || error.code === 'ERR_CHILD_PROCESS_STDIO_MAXBUFFER' || error.killed) throw error
           output = { stdout: error.stdout ?? '', stderr: error.stderr ?? '' }
         }
@@ -98,13 +205,35 @@ export function createContainerBuildAdapter({ image, buildRoot, studyRoot, opera
         if (status.Status !== 'exited' || status.Error || !Number.isSafeInteger(exitCode) || exitCode < 0) {
           throw new Error('Invalid container exit status')
         }
-        return { exitCode, stdout: String(output.stdout), stderr: String(output.stderr) }
+        await record('exited', { exitCode })
+        // Only successful builds export artifacts. Verification is entirely host-side.
+        const artifacts = exitCode === 0 ? await verifyArtifacts(outputDir, {
+          maxArtifactBytes, maxArtifactTotalBytes, maxArtifactFiles, allowedArtifactTypes: allowedTypes,
+        }) : []
+        if (exitCode === 0) await record('artifacts_verified', { count: artifacts.length })
+        return { exitCode, stdout: String(output.stdout), stderr: String(output.stderr), artifacts }
       } finally {
+        let cleanupError = null
         // The container name is generated locally and is never supplied by a caller.
-        try { await run(['rm', '--force', '--volumes', name]) }
-        catch (error) {
-          if (created) throw new Error('Container cleanup failed: ' + name, { cause: error })
+        if (attempted) {
+          try {
+            await run(['rm', '--force', '--volumes', name])
+            await record('cleanup', { ok: true })
+          }
+          catch (error) {
+            cleanupError = error
+            await record('cleanup_failed', { error: String(error?.message ?? error) })
+          }
         }
+        try {
+          await rm(outputDir, { recursive: true, force: true })
+          await record('output_cleanup', { ok: true })
+        }
+        catch (error) {
+          cleanupError ??= error
+          await record('output_cleanup_failed', { error: String(error?.message ?? error) })
+        }
+        if (cleanupError && created) throw new Error('Container cleanup failed: ' + name, { cause: cleanupError })
       }
     },
   }

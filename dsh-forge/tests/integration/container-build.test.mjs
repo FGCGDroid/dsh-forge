@@ -1,5 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
+import { createHash } from 'node:crypto'
+import { existsSync } from 'node:fs'
 import { mkdtemp, mkdir, writeFile, rm, link } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -19,31 +21,58 @@ async function fixture(fn) {
 
 test('container checks use a pinned local image, restricted mount and cleanup', () => fixture(async paths => {
   const calls = []
+  const audit = []
   const adapter = createContainerBuildAdapter({ ...paths, image, operations: { test: ['/usr/bin/node', '--test'] },
     authorize: () => true,
+    audit: async (event) => { audit.push(event) },
     async invoke(file, args, options) {
       calls.push({ file, args, options })
+      if (args.includes('create')) {
+        const mount = args.find((arg) => arg.startsWith('type=bind') && arg.includes('target=/out'))
+        const source = /source=([^,]+)/.exec(mount ?? '')?.[1]
+        if (source) await writeFile(join(source, 'result.json'), '{"ok":true}')
+      }
       if (args.includes('inspect') && args.includes('{{json .State}}')) {
         return { stdout: JSON.stringify({ Status: 'exited', ExitCode: 0, Error: '' }) }
       }
       return { stdout: 'ok', stderr: '' }
     },
   })
-  assert.deepEqual(await adapter.execute('test'), { exitCode: 0, stdout: 'ok', stderr: '' })
+  const result = await adapter.execute('test')
+  assert.equal(result.exitCode, 0)
+  assert.equal(result.stdout, 'ok')
+  assert.equal(result.stderr, '')
+  assert.equal(result.artifacts.length, 1)
+  assert.equal(result.artifacts[0].path, 'result.json')
+  assert.equal(result.artifacts[0].size, 11)
+  assert.equal(result.artifacts[0].sha256,
+    createHash('sha256').update('{"ok":true}').digest('hex'))
+  assert.equal(adapter.verify(result), true)
+  assert.equal(adapter.verify({ ...result, exitCode: 1 }), false)
   const create = calls.find(c => c.args.includes('create'))
   for (const flag of ['--network=none', '--read-only', '--cap-drop=ALL', '--pull=never', '--user=65532:65532']) {
     assert.ok(create.args.includes(flag))
   }
   assert.equal(create.options.shell, false)
   assert.ok(!create.args.join(' ').includes(paths.studyRoot))
+  const mounts = create.args.filter((arg) => arg.startsWith('type=bind'))
+  assert.equal(mounts.length, 2)
+  assert.ok(mounts.some((arg) => arg.includes('target=/work,readonly')))
+  assert.ok(mounts.some((arg) => arg.includes('target=/out') && !arg.includes('readonly')))
+  assert.ok(!create.args.join(' ').includes('docker.sock'))
+  assert.ok(audit.some((event) => event.event === 'artifacts_verified' && event.count === 1))
+  assert.ok(audit.some((event) => event.event === 'cleanup' && event.ok === true))
+  assert.ok(audit.some((event) => event.event === 'output_cleanup' && event.ok === true))
   assert.ok(calls.at(-1).args.includes('rm'))
   await assert.rejects(adapter.execute('unknown'), /denied/)
 }))
 
 test('denial, linked files and failed execution cannot bypass cleanup', () => fixture(async paths => {
   const calls = []
+  const audit = []
   const options = { ...paths, image, operations: { test: ['/usr/bin/node', '--test'] },
     authorize: () => true,
+    audit: async (event) => { audit.push(event) },
     async invoke(_file, args) {
       calls.push(args)
       if (args.includes('start')) throw Object.assign(new Error('timeout'), { killed: true })
@@ -59,6 +88,63 @@ test('denial, linked files and failed execution cannot bypass cleanup', () => fi
   const previous = calls.length
   await assert.rejects(createContainerBuildAdapter(options).execute('test'), /links/)
   assert.equal(calls.length, previous)
+}))
+
+test('container artifact export rejects disallowed types and oversize files, then cleans the output directory', () => fixture(async paths => {
+  for (const testCase of [
+    { name: 'bad type', file: 'payload.exe', content: 'MZ', pattern: /not allowed/ },
+    { name: 'oversize', file: 'huge.json', content: 'x'.repeat(100), pattern: /size limit/ },
+  ]) {
+    let outputDir = null
+    const audit = []
+    const adapter = createContainerBuildAdapter({
+      ...paths, image, operations: { test: ['/usr/bin/node', '--test'] },
+      authorize: () => true, allowedArtifactTypes: ['.json'],
+      maxArtifactBytes: 32, maxArtifactTotalBytes: 32, maxArtifactFiles: 2,
+      audit: async (event) => { audit.push(event) },
+      async invoke(_file, args) {
+        if (args.includes('create')) {
+          const mount = args.find((arg) => arg.startsWith('type=bind') && arg.includes('target=/out'))
+          outputDir = /source=([^,]+)/.exec(mount ?? '')?.[1]
+          await writeFile(join(outputDir, testCase.file), testCase.content)
+          return { stdout: '', stderr: '' }
+        }
+        if (args.includes('inspect') && args.includes('{{json .State}}')) {
+          return { stdout: JSON.stringify({ Status: 'exited', ExitCode: 0, Error: '' }) }
+        }
+        return { stdout: 'ok', stderr: '' }
+      },
+    })
+    await assert.rejects(adapter.execute('test'), testCase.pattern, testCase.name)
+    assert.ok(outputDir && existsSync(outputDir) === false, 'rejected output must be cleaned')
+    assert.ok(audit.some((event) => event.event === 'output_cleanup' && event.ok === true))
+    assert.equal(audit.some((event) => event.event === 'artifacts_verified'), false)
+  }
+}))
+
+test('created container that cannot be removed reports failure, audits it, and still removes exported files', () => fixture(async paths => {
+  let outputDir = null
+  const audit = []
+  const adapter = createContainerBuildAdapter({
+    ...paths, image, operations: { test: ['/usr/bin/node', '--test'] },
+    authorize: () => true, audit: async (event) => { audit.push(event) },
+    async invoke(_file, args) {
+      if (args.includes('create')) {
+        const mount = args.find((arg) => arg.startsWith('type=bind') && arg.includes('target=/out'))
+        outputDir = /source=([^,]+)/.exec(mount ?? '')?.[1]
+        return { stdout: '', stderr: '' }
+      }
+      if (args.includes('rm')) throw new Error('simulated docker rm failure')
+      if (args.includes('inspect') && args.includes('{{json .State}}')) {
+        return { stdout: JSON.stringify({ Status: 'exited', ExitCode: 0, Error: '' }) }
+      }
+      return { stdout: 'ok', stderr: '' }
+    },
+  })
+  await assert.rejects(adapter.execute('test'), /Container cleanup failed/)
+  assert.ok(audit.some((event) => event.event === 'cleanup_failed'))
+  assert.ok(audit.some((event) => event.event === 'output_cleanup' && event.ok === true))
+  assert.ok(outputDir && existsSync(outputDir) === false)
 }))
 
 test('unpinned images and arbitrary commands are rejected', () => {

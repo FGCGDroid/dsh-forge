@@ -9,6 +9,7 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 
 import { SCHEMA_VERSION } from '../../src/core/schema.js'
+import { grantApproval } from '../../src/security/policy.js'
 import { TOOL_NAME, describe, toolDefinition } from '../../index.js'
 
 const tool = () => toolDefinition({ getProducts: () => ({}) })
@@ -27,7 +28,7 @@ test('action=schema 返回全部枚举', async () => {
   assert.equal(result.ok, true)
   assert.equal(result.schema_version, SCHEMA_VERSION)
   assert.equal(result.evidence_statuses.length, 4)
-  assert.equal(result.task_statuses.length, 10)
+  assert.equal(result.task_statuses.length, 15)
   assert.deepEqual(result.formats, ['json', 'markdown'])
 })
 
@@ -65,25 +66,28 @@ test('action=task：创建、迁移、终态', async () => {
   assert.equal(missingRun.ok, false, 'RUNNING 必须给 runId')
 })
 
-test('action=policy：判定、签发、校验', async () => {
+test('action=policy：模型面拒绝签发审批，宿主签发的审批仍可校验', async () => {
   const definition = tool()
 
   const denied = await definition.execute({ action: 'policy', input: { action: 'shell.exec' } })
   assert.equal(denied.decision, 'DENY')
 
   const granted = await definition.execute({ action: 'policy', input: { kind: 'grant', action: 'project.init', scope: 'p1' } })
-  assert.equal(granted.ok, true)
-  assert.equal(granted.approval.action, 'project.init')
+  assert.equal(granted.ok, false)
+  assert.equal(granted.error_code, 'POLICY_HOST_ONLY')
+  assert.equal(granted.approval, undefined, '模型面不得拿到审批令牌')
+  const hostApproval = grantApproval({ action: 'project.init', scope: 'p1' })
+  assert.equal(hostApproval.ok, true)
 
   const verified = await definition.execute({
     action: 'policy',
-    input: { kind: 'verify', action: 'project.init', scope: 'p1', approval: granted.approval, now: Date.now() },
+    input: { kind: 'verify', action: 'project.init', scope: 'p1', approval: hostApproval.approval, now: Date.now() },
   })
   assert.equal(verified.ok, true)
 
   const changed = await definition.execute({
     action: 'policy',
-    input: { kind: 'verify', action: 'project.init', scope: 'p2', approval: granted.approval, now: Date.now() },
+    input: { kind: 'verify', action: 'project.init', scope: 'p2', approval: hostApproval.approval, now: Date.now() },
   })
   assert.equal(changed.ok, false)
   assert.equal(changed.reason_code, 'APPROVAL_PARAMS_CHANGED')

@@ -8,15 +8,15 @@ DSH Host / Agent Runtime
         ├── dsh-rea-workbench（逆向分析产品，独立仓库）
         ├── dsh-craft-anything-mode（净室复刻产品，独立仓库）
         └── dsh-forge（本插件 = 合集层）
-                ├── 预设 forge「深锻·合集」
+                ├── 预设 forge「深锻·合集」与 forge-readonly「只读（规划/审查）」
                 ├── 旧契约工具 forge（7 个动作，兼容保留，进程内状态）
                 ├── ForgeService 单例（Planner / PlanValidator / ForgeStore / Runtime / AdapterRegistry）
-                ├── 编排工具 forge_plan / forge_run / forge_status / forge_approve / forge_cancel / forge_report
+                ├── 编排工具 forge_plan / forge_run / forge_status / forge_approve / forge_cancel / forge_report / forge_evidence
                 └── Shared Core + Security Core
 ```
 
 本插件**不复制**两个产品的代码，也不改写它们的 patch 行。
-预设只做三件事：给人设、挂工具行、挂三处技能目录。
+主预设提供人设、工具行和三处技能目录；只读预设仅提供文件读取/搜索与任务清单，供规划、审查、证据分析子智能体使用。
 
 ## 2. 组件与依赖方向（规格 §9.3）
 
@@ -50,29 +50,33 @@ index.js ──► src/cli, src/core, src/security, src/adapters, src/reports
 ```
 用户请求
   │
-  ├─ forge_plan ──► ForgeService.plan ──► planGoal → validatePlan → submitPlan → ForgeStore（SQLite）
-  ├─ forge_approve ──► DSH tools/pre-execute ask → ForgeService.approve（限时、绑定 scope）
+  ├─ forge_plan ──► ForgeService.plan ──► planGoal → evidenceBinding → validatePlan → submitPlan → ForgeStore（SQLite）
+  ├─ forge_approve ──► DSH tools/pre-execute ask → ForgeService.approve（限时、一次性 nonce、绑定 taskHash）
   ├─ forge_run ──► ForgeService.run ──► runReadyTasks
   │     ├─ 默认：dsh-native → ctx.subagents.startActivation（当前父 Agent 下的 DSH 托管子智能体）
   │     └─ 覆盖：按 role 注册的外部 Adapter.execute/verify
-  ├─ forge_status / forge_cancel / forge_report ──► ForgeService（读取或控制同一 workflowId）
+  ├─ forge_status / forge_cancel / forge_report / forge_evidence ──► ForgeService（同一 workflowId 的持久化事实）
   │
-  ├─ forge action=policy  ──► 决策（ALLOW / DENY / REQUIRE_APPROVAL）
-  │                              └─ 需要审批时：grantApproval → 绑定摘要
-  ├─ forge action=task    ──► 状态机（10 状态）→ 追加审计
+  ├─ forge action=policy  ──► 决策（ALLOW / DENY / REQUIRE_APPROVAL）；模型面拒绝签发审批
+  ├─ forge action=task    ──► 状态机（15 状态）→ 追加审计
   ├─ forge action=evidence──► 校验 §5.3 四状态 → 返回规范化记录（落盘由产品包做）
   ├─ forge action=adapter ──► 清单校验 / 生命周期推进（不执行）
   └─ forge action=report  ──► 校验 → 渲染 JSON / Markdown
 ```
 
 旧契约工具 `forge` 的路径不启动子进程或网络请求。编排工具默认把任务交给当前
-DSH 会话下的托管子智能体执行，子智能体沿用当前 DSH 预设、工具与模型；插件自身
+DSH 会话下的托管子智能体执行；规划/审查/证据分析角色使用只读预设，其他角色沿用当前 DSH 预设和父模型路由。插件自身
 不内置 Ghidra/JADX/Frida/Playwright 等外部应用适配器，也不把未注册执行器或未完成
 的子智能体结果当作成功。宿主仍可按 `role` 注册外部 Adapter 覆盖原生执行。
 
 ## 4. 预设结构
 
 ```
+preset forge-readonly（order 31）
+  agent-instructions · time-context
+  tool-fs（read=true, readImage=false, write/edit/applyPatch=false）
+  tool-fs-search · tool-todo · tool-ask-user
+
 preset forge（order 30）
   persona（任务分类：A 逆向 / B 复刻 / C 两者）
   agent-instructions · time-context
@@ -84,7 +88,7 @@ preset forge（order 30）
 
 ## 5. 部署视图
 
-- 一个 bundle，一个 patch 文件，插入一行预设。
+- 一个 bundle，一个 patch 文件，插入主预设、只读预设与 Host 插件行。
 - 两个产品为可选依赖：缺任一个，预设仍可挂载，只是对应能力不存在。
 - 无后台进程、无端口监听、无定时任务。
 - 编排工作流默认持久化到 `$DSH_HOME/forge/forge.db`；数据库在首个工作流工具调用时惰性打开，卸载时等待活动执行落盘后关闭。

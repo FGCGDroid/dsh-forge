@@ -11,7 +11,7 @@
  *   本模块是**决策与审批绑定**，不是沙箱。它无法阻止模型绕开工具直接用宿主能力。
  */
 
-import { createHash } from 'node:crypto'
+import { createHash, randomUUID } from 'node:crypto'
 
 export const POLICY_ID = 'dsh-forge/policy@1'
 export const DECISIONS = Object.freeze(['ALLOW', 'DENY', 'REQUIRE_APPROVAL'])
@@ -100,6 +100,7 @@ export function grantApproval({ action, scope = null, actor = null, ttlMs = 5 * 
       action,
       scope,
       actor,
+      nonce: randomUUID(),
       digest: approvalDigest(action, scope),
       granted_at: new Date(now).toISOString(),
       expires_at: new Date(now + ttlMs).toISOString(),
@@ -126,5 +127,8 @@ export function verifyApproval(approval, expected, now = Date.now()) {
   const expires = typeof approval.expires_at === 'string' ? Date.parse(approval.expires_at) : NaN
   if (Number.isNaN(expires)) return { ok: false, reason_code: 'APPROVAL_NO_EXPIRY', detail: '审批缺少有效过期时间' }
   if (expires <= now) return { ok: false, reason_code: 'APPROVAL_EXPIRED', detail: '审批已过期' }
+  if (typeof approval.nonce !== 'string' || approval.nonce.trim() === '') {
+    return { ok: false, reason_code: 'APPROVAL_NONCE_MISSING', detail: '审批缺少一次性 nonce' }
+  }
   return { ok: true }
 }

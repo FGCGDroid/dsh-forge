@@ -52,7 +52,7 @@ test('SEC-002 读取项目根目录外文件 → 拒绝，且不泄露内容', a
   }
 })
 
-test('SEC-003 符号链接指向授权目录外 → 拒绝', async () => {
+test('SEC-003 符号链接指向授权目录外 → 拒绝（含目标尚不存在的父级链接）', async (t) => {
   const root = await mkdtemp(join(tmpdir(), 'sec-'))
   try {
     const project = join(root, 'project')
@@ -70,12 +70,14 @@ test('SEC-003 符号链接指向授权目录外 → 拒绝', async () => {
 
     if (!linked) {
       // Windows 上创建 junction 可能被策略拦；如实跳过而不是假装通过
-      assert.ok(true, '当前环境无法创建符号链接，本用例未验证（不冒充通过）')
+      t.skip('当前环境无法创建符号链接，本用例未验证（不冒充通过）')
       return
     }
 
     const verdict = withinRoot(project, join(project, 'link', 'x.txt'))
     assert.equal(verdict.ok, false, '经符号链接逃逸必须被拒')
+    const unborn = withinRoot(project, join(project, 'link', 'new.txt'))
+    assert.equal(unborn.ok, false, '目标不存在时也必须解析父级符号链接')
   } finally {
     await rm(root, { recursive: true, force: true })
   }

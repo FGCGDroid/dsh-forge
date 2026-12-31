@@ -8,10 +8,74 @@ const text = value => typeof value === 'string' && value.trim().length > 0
 export class EvidenceLedger {
   constructor(store) { this.store = store }
 
+  #trustLevel(project, entry) {
+    const rows = this.store.db.prepare('SELECT verifier,result FROM evidence_verifications WHERE project_id=? AND evidence_id=?')
+      .all(project, entry.evidence.id)
+    const producer = entry.evidence.source?.product
+    const verdicts = rows.map((row) => {
+      try { return { ...row, result: JSON.parse(row.result).verdict } }
+      catch { return row }
+    })
+    if (verdicts.some((row) => row.result === 'rejected')) return 'untrusted'
+    if (verdicts.some((row) => row.result === 'confirmed' && row.verifier !== producer)) return 'validated'
+    return ['OBSERVED', 'DERIVED'].includes(entry.evidence.status) ? 'observed' : 'untrusted'
+  }
+
   get(project, id) {
     const row = this.store.db.prepare('SELECT record,artifact_hash FROM evidence WHERE project_id=? AND id=?').get(project, id)
     if (!row) throw new Error(`Unknown evidence: ${id}`)
-    return { ...JSON.parse(row.record), artifactHash: row.artifact_hash }
+    const entry = { ...JSON.parse(row.record), artifactHash: row.artifact_hash }
+    return { ...entry, trustLevel: this.#trustLevel(project, entry) }
+  }
+
+  list(project, { status, visibility, taskId, limit = 1000 } = {}) {
+    if (!Number.isSafeInteger(limit) || limit < 1 || limit > 5000) throw new Error('Invalid evidence limit')
+    if (status !== undefined && !['OBSERVED', 'DERIVED', 'INFERRED', 'UNKNOWN'].includes(status)) throw new Error('Invalid evidence status')
+    if (visibility !== undefined && !VISIBILITIES.includes(visibility)) throw new Error('Invalid evidence visibility')
+    const rows = this.store.db.prepare('SELECT id FROM evidence WHERE project_id=? ORDER BY rowid DESC LIMIT ?').all(project, limit)
+    return rows.map((row) => this.get(project, row.id)).filter((entry) => {
+      if (status !== undefined && entry.evidence.status !== status) return false
+      if (visibility !== undefined && entry.visibility !== visibility) return false
+      if (taskId !== undefined && !(entry.evidence.related_task_ids ?? []).includes(taskId)) return false
+      return true
+    })
+  }
+
+  /** Follow supersedes links backwards and return the revision history in order. */
+  revisions(project, id) {
+    const chain = [this.get(project, id)]
+    const seen = new Set([id])
+    let current = chain[0]
+    while (typeof current.evidence.supersedes === 'string' && !seen.has(current.evidence.supersedes)) {
+      seen.add(current.evidence.supersedes)
+      current = this.get(project, current.evidence.supersedes)
+      chain.push(current)
+    }
+    return chain.reverse()
+  }
+
+  latest(project, id) {
+    let current = id
+    const seen = new Set()
+    while (!seen.has(current)) {
+      seen.add(current)
+      const next = this.store.db.prepare(`SELECT id FROM evidence WHERE project_id=?
+        AND json_extract(record,'$.evidence.supersedes')=? ORDER BY rowid DESC LIMIT 1`).get(project, current)
+      if (!next) break
+      current = next.id
+    }
+    return this.get(project, current)
+  }
+
+  snapshot(project) {
+    const entries = this.list(project, { limit: 5000 })
+    const superseded = new Set(entries.map((entry) => entry.evidence.supersedes).filter(Boolean))
+    return Object.fromEntries(entries.filter((entry) => !superseded.has(entry.evidence.id)).map((entry) => [entry.evidence.id, {
+      revision: entry.evidence.revision ?? 1,
+      artifactHash: entry.artifactHash,
+      status: entry.evidence.status,
+      trustLevel: entry.trustLevel,
+    }]))
   }
 
   /** Search exact IDs and source hashes first, then full-text claims. */
@@ -66,6 +130,15 @@ export class EvidenceLedger {
       }
       if (db.prepare('SELECT id FROM evidence WHERE project_id=? AND id=?').get(project, record.id)) throw new Error('Duplicate evidence id')
       for (const id of record.related_evidence) this.get(project, id)
+      if (typeof record.supersedes === 'string') {
+        const previous = this.get(project, record.supersedes)
+        const previousKind = previous.evidence.evidence_type ?? previous.evidence.kind
+        const nextKind = record.evidence_type ?? record.kind
+        if (previousKind !== nextKind) throw new Error('Evidence revision must keep the same evidence type')
+        record.revision = (previous.evidence.revision ?? 1) + 1
+      } else if (record.revision === undefined) {
+        record.revision = 1
+      }
       db.prepare('INSERT INTO evidence(project_id,id,record,artifact_hash) VALUES(?,?,?,?)')
         .run(project, record.id, JSON.stringify({ evidence: record, visibility }), artifactHash)
       this.store.event(project, 'evidence.appended', { id: record.id, visibility, artifactHash })
@@ -79,6 +152,9 @@ export class EvidenceLedger {
     if (evidenceId === supportingId) throw new Error('Verification requires distinct evidence')
     return this.store.transaction(() => {
       this.get(project, evidenceId)
+      if (this.get(project, evidenceId).evidence.source?.product === verifier) {
+        throw new Error('Verification must be independent of the evidence producer')
+      }
       const support = this.get(project, supportingId)
       if (!['OBSERVED', 'DERIVED'].includes(support.evidence.status)) throw new Error('Verification requires observed or derived support')
       const seen = new Set()

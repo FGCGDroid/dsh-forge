@@ -4,7 +4,7 @@ import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { ForgeStore } from '../../src/core/durable-store.js'
-import { AdapterRegistry, runReadyTasks, createPolicyAuthorizer } from '../../src/orchestration/runtime.js'
+import { AdapterRegistry, approvalTaskDigest, createPolicyAuthorizer, runReadyTasks } from '../../src/orchestration/runtime.js'
 import { grantApproval } from '../../src/security/policy.js'
 
 test('persisted tasks, artifacts and checkpoints survive reopening', () => {
@@ -76,13 +76,17 @@ test('authorization denial prevents adapter execution', async () => {
 })
 
 test('policy authorizer binds approval to a specific attempt and adapter', async () => {
-  const scope = { project: 'p', taskId: 'a', adapterName: 'test', attempt: 1 }
+  const approvalTask = { id: 'a', title: 'title', stage: 'build', role: 'developer', dependencies: ['b'], attempt: 1 }
+  const scope = {
+    project: 'p', taskId: 'a', taskHash: approvalTaskDigest(approvalTask), adapterName: 'test', attempt: 1,
+  }
   const { approval } = grantApproval({ action: 'adapter.execute', scope, actor: 'test' })
   const authorize = createPolicyAuthorizer(() => approval)
-  const input = { project: 'p', task: { id: 'a', attempt: 1 }, adapterName: 'test' }
+  const input = { project: 'p', task: approvalTask, adapterName: 'test' }
   assert.equal(await authorize(input), true)
   assert.equal(await authorize({ ...input, adapterName: 'other' }), false)
   assert.equal(await authorize({ ...input, task: { id: 'a', attempt: 2 } }), false)
+  assert.equal(await authorize({ ...input, task: { ...approvalTask, title: 'tampered' } }), false)
   assert.equal(await createPolicyAuthorizer()(input), false)
 })
 
@@ -94,6 +98,11 @@ test('expired leases can be recovered and old tokens cannot finish', () => {
     const first = store.claim(project)
     store.db.prepare('UPDATE tasks SET lease_until=0 WHERE id=?').run('a')
     assert.deepEqual(store.recoverExpired(project), ['a'])
+    assert.equal(store.getTaskState(project, 'a').status, 'BLOCKED')
+    assert.equal(store.getTaskState(project, 'a').uncertain, true)
+    assert.equal(store.claim(project), null, '不确定执行状态不得自动恢复为可领取')
+    assert.throws(() => store.finish(project, 'a', first.token, true), /lease/)
+    store.requeue(project, 'a')
     const second = store.claim(project)
     assert.equal(second.attempt, 2)
     assert.throws(() => store.finish(project, 'a', first.token, true), /lease/)
@@ -138,5 +147,39 @@ test('completion atomically registers outputs and exposes only direct project de
     assert.equal(outputs[0].hash, hash)
     assert.equal(outputs[0].content.toString(), '{"ok":true}')
     assert.throws(() => store.getDependencyResults(other, 'b'), /Unknown task/)
+  } finally { store.close() }
+})
+
+test('checkpoints carry revision metadata and reject stale compare-and-swap use', () => {
+  const store = new ForgeStore(':memory:')
+  try {
+    const project = store.createProject('checkpoint-cas')
+    store.addTasks(project, [{ id: 'a', title: 'a' }])
+    const checkpoint = store.checkpoint(project)
+    assert.equal(checkpoint.snapshot.dbVersion, 4)
+    assert.equal(typeof checkpoint.snapshot.revision, 'number')
+    assert.equal(store.verifyCheckpoint(project, checkpoint.id).currentEventSeq, checkpoint.snapshot.eventSeq)
+    store.putArtifact(project, 'newer state')
+    assert.throws(() => store.verifyCheckpoint(project, checkpoint.id), /stale/)
+  } finally { store.close() }
+})
+
+test('retry backoff is persisted as RETRY_WAIT with nextRetryAt and promoted only when due', async () => {
+  const store = new ForgeStore(':memory:')
+  try {
+    const project = store.createProject('retry-wait')
+    store.addTasks(project, [{ id: 'a', title: 'a' }])
+    const first = store.claim(project)
+    store.finish(project, 'a', first.token, false, null, { reason: 'temporary', errorClass: 'transient' })
+    store.requeue(project, 'a', 3, { delayMs: 30 })
+    const waiting = store.getTaskState(project, 'a')
+    assert.equal(waiting.status, 'RETRY_WAIT')
+    assert.equal(Number.isSafeInteger(waiting.nextRetryAt), true)
+    assert.equal(store.claim(project), null)
+    await new Promise((resolve) => setTimeout(resolve, 45))
+    const second = store.claim(project)
+    assert.ok(second)
+    assert.equal(second.attempt, 2)
+    assert.equal(store.getTaskState(project, 'a').nextRetryAt, undefined)
   } finally { store.close() }
 })

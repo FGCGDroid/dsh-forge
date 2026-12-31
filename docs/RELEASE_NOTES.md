@@ -1,5 +1,70 @@
 # 发布说明
 
+## v1.3.0 — 2026-12-31
+
+**完成 P1-A / P1-B / P1-C 与 P2-A / P2-B 的架构修复：任务不再假成功，失败可传播，取消/超时/审批/证据门禁都有持久化语义。**
+
+### P1-A：失败传播、15 态与重规划
+
+- 任务状态由 10 态扩展到 15 态，新增 `BLOCKED / CANCEL_REQUESTED / TIMED_OUT / RETRY_WAIT / NEEDS_REPLAN`；枚举与迁移表同步更新。
+- 上游失败/阻塞沿 DAG 传递，下游转 `BLOCKED` 并记录 `blockedBy`；独立分支继续运行；上游恢复或重规划后解除阻塞。
+- 工作流终态按真实任务状态计算，不再因仍有阻塞/待处理任务而谎报 `completed`。
+- `forge_plan` 支持 `requiredEvidence`、`specRef`、`replanOf`、`replanReason`；重规划生成新 plan revision / 新 workflow，旧计划与失败记录保留。
+
+### P1-B：Adapter 生命周期
+
+- 每次领取生成 executionId / leaseId / fencingToken / idempotencyKey / correlationId，并传入 Adapter 执行与验证上下文；只有当前租约可提交结果。
+- 取消请求不再直接等于失败：先 `CANCEL_REQUESTED` 并调用 `adapter.cancel`，只有确认终止才进入 `CANCELLED`，未确认则为 `PAUSED + uncertain`。
+- 超时进入 `TIMED_OUT`，取消确认结果落盘，禁止自动重试。
+- 验证失败 / 证据不足 / 规格 stale 进入 `NEEDS_REPLAN` 或明确失败；结构化 verify 与非重试错误分类生效。
+- 支持 `independentVerify` 宿主钩子，独立验证结论与任务完成在同一事务内记录。
+- 重试支持 `RETRY_WAIT`、`nextRetryAt`、默认指数退避与抖动；自动重试需要新的审批（旧审批一次性消费）。
+
+### P1-C：证据闭环
+
+- `Evidence` schema 增加 kind/source_ref/collected_at/scope/related_task_ids/expires_at/supersedes/revision/content_hash 等可选字段；账本支持 revisions/snapshot/trustLevel，验证必须独立于证据生产者。
+- 新模块 `src/evidence/needs.js`：证据需求校验、需求评估、证据版本绑定与保守漂移检测（绑定证据 revision/hash 变化、缺失或过期才 stale；无关新证据列为 unrelatedNew）。
+- 新增 `forge_evidence` 工具（append/list/search/verify/revisions）；`forge_plan` 持久化证据绑定；受门禁阶段（spec/build/check/review/deliver）在 adapter 执行前检查证据需求与规格绑定。
+- `forge_report` 增加证据/可信等级、规格绑定漂移、已验证/未验证任务与残余风险。
+
+### P2-A：恢复与一致性
+
+- `recoverExpired()` 不再把租约过期任务直接放回队列，而是 `BLOCKED + uncertain + recoveryBlocked`；旧 token 无法提交，须显式 `requeue`。
+- checkpoint 快照包含 dbVersion、revision、eventSeq、任务/依赖/artifact/evidence 引用；新增 `verifyCheckpoint` CAS，陈旧 checkpoint 被拒绝。
+- 任务状态、依赖协调、结果登记、事件与验证记录在对应事务内提交。
+
+### P2-B：安全与容器加固
+
+- 审批增加随机 nonce，校验缺少 nonce 即拒绝；`ForgeService` 匹配后消费一次，审批 scope 增加任务内容摘要 `taskHash`。
+- 模型面旧 `forge` 工具的 `policy kind=grant` 被拒绝（`POLICY_HOST_ONLY`）；审批只能由受信宿主或经 DSH 用户确认的 `forge_approve` 签发。
+- 路径边界在目标不存在时解析最近已存在祖先，阻止父级符号链接逃逸。
+- 规划/审查/证据分析角色默认强制只读 `forge-readonly` 预设（只读文件/搜索/任务清单，不含 shell/写入/网络）；缺失只读预设或不支持 agentPreset 时 fail-closed。
+- DSH 子智能体依赖结果包入 `UNTRUSTED_DATA` 边界并声明不作为指令。
+- 容器适配器：`/work` 只读，专用 `/out` 可写挂载；产物由宿主重新枚举校验路径、大小、总量、数量、类型与 SHA-256，不信任容器自报清单；成功才导出；容器/临时输出清理结果可审计，清理失败会报错。
+
+### 验证
+
+- `npm.cmd run check`：**381/381** 通过（含真实 SQLite 集成、状态机、失败传播、取消确认、超时、退避、证据 revision/门禁/绑定、审批 nonce/一次性、容器导出校验）。
+- `node tests/real-dsh/smoke.mjs`、`node tests/real-dsh/plugin-smoke.mjs`：通过（固定版本真实 DSH 宿主与本地模拟模型响应）。
+- `node scripts/secret-scan.mjs`：通过。
+- 发布环境未重新运行真实 Docker 容器 smoke；容器加固的模拟调用与宿主侧校验已由测试覆盖，目标机器 Docker 验收仍需单独执行。
+
+### 仍未完成（诚实边界）
+
+- 未实现完整事件重放或自动 checkpoint 回滚；当前是持久化状态加事件审计，恢复需可信宿主显式确认。
+- 容器适配器仍是可显式接入的独立接口，不由 `ForgeService` 默认注册；外部模型/REA 服务与目标环境 Docker 未在本次发布中实测。
+- 角色只读预设通过 DSH `agentPreset` 强制；升级后需重新应用本包 patch 才能获得 `forge-readonly` 预设。
+
+### 升级说明
+
+- 从 1.2.0 升级：安装 `dsh-forge-1.3.0.tgz` 并重新应用/加载 bundle patch；已有 SQLite（schema 版本 4）无需迁移，工作流数据不丢失。
+- 旧工作流可继续读取；新增的重规划、证据门禁、独立验证和 `forge_evidence` 为增量能力。旧 `forge` 工具动作保持，只有 `policy kind=grant` 被明确拒绝。
+- 旧的进程内审批不持久化且升级后需重新通过 `forge_approve` 签发。
+
+### 制品
+
+- `dsh-forge-1.3.0.tgz`（SHA-256：`de440709be4e9c2c464c9146955d08c4a66dec1b847aa0e2e78156d813e6467c`）与 `dsh-forge-1.3.0.tgz.sha256`。
+
 ## v1.2.0 — 2026-12-31
 
 **工作流默认改由 DSH 原生托管子智能体执行，不再要求先注册外部 Adapter 或启动外部应用。**

@@ -1,17 +1,17 @@
 # FORGE 2.0 架构验收记录
 
-本记录对应用户提供的 FORGE 2.0 架构方案，当前对应仓库 v1.2.0（2026-12-31）。各项以可运行代码和测试为依据。外部服务和部署环境需要单独验收。
+本记录对应用户提供的 FORGE 2.0 架构方案，当前对应仓库 v1.3.0（2026-12-31）。各项以可运行代码和测试为依据。外部服务和部署环境需要单独验收。
 
 | 范围 | 当前实现 | 验证与剩余工作 |
 |---|---|---|
 | P0 基线 | 已完成 | 见基线审计、引擎迁移记录和安全文档 |
 | P1 Core | 已实现 | SQLite 状态、迁移、事件、原子结果登记、证据全文与关系检索有自动测试 |
-| P2 调度 | 已实现基础能力 + DSH 原生托管子智能体 | DAG、租约、心跳、有限重试、取消和 DSH 多 Agent 生命周期已测试；v1.2.0 默认由 `dsh-native` 通过 `ctx.subagents` 托管子智能体执行，真实模型额度与服务仍需联调；P1-A 失败传播/重规划与 P1-B fencing/幂等重试仍在后续阶段 |
+| P2 调度 | 已实现统一状态机、失败传播、可确认取消、超时隔离、重试退避与证据重规划 | 15 态任务机；失败沿 DAG 传播并记录 blockedBy；取消仅在 Adapter 确认后进 CANCELLED；超时进 TIMED_OUT 且不自动重试；旧租约恢复先阻断；checkpoint revision/CAS；审批 nonce 一次性且绑定 taskHash；真实模型额度与服务仍需联调 |
 | P3 REA | 部分实现 | 本地格式初筛、ZIP 目录、PE/ELF/Mach-O 元数据、版本比较、许可证声明和 HAR 摘要有测试；反编译、运行时及完整调用图依赖外部分析服务 |
 | P4 Craft | 已迁入流程 | 需求、规格、计划、门禁和工作区检查有回归测试；Ubuntu CI 使用真实容器验证隔离，部署机器仍需单独验收 |
 | P5 Hybrid | 已实现受控交接 | 证据来源递归检查，依赖产物经宿主筛选后传递；真实项目需验证完整交付 |
 | P6 适配器 | 已实现基础执行层与 `dsh-native` | 注册、注销、版本、健康检查、输入输出校验、授权、审计、超时和并发有测试；默认执行器为 DSH 原生托管子智能体，外部 Adapter 可按 role 覆盖；各外部工具需部署对应提供器 |
-| P7 质量 | 持续验证 | 当前离线检查 364 项测试；CI 覆盖 Windows、Ubuntu 和 Node 22/24，并在 Ubuntu 运行真实容器测试；真实 DSH 0.4.0-rc.2 宿主冒烟与 DSH 0.4.1-alpha.1 真实 `SubagentRuntime` 冒烟通过；真实模型、外部分析服务、目标部署环境和长时间压力测试仍需验收 |
+| P7 质量 | 持续验证 | 当前本地全量 380 项测试通过；CI 覆盖 Windows、Ubuntu 和 Node 22/24，并在 Ubuntu 运行真实容器测试；真实 DSH 0.4.1-alpha.1 宿主冒烟通过；真实模型、外部分析服务、目标部署环境和长时间压力测试仍需验收 |
 
 ## 发布条件
 
@@ -19,4 +19,4 @@
 
 ## 测试入口
 
-运行 `npm run check` 执行核心测试（当前 364/364）。安装 `tests/real-dsh` 的固定依赖后运行 `tests/real-dsh/smoke.mjs` 与 `tests/real-dsh/plugin-smoke.mjs` 验证真实 DSH 生命周期与工具入口；DSH 原生调度另由单元/集成测试及安装中的 DSH 0.4.1-alpha.1 真实 `SubagentRuntime` 宿主级冒烟验证。容器测试步骤见 [隔离构建](CONTAINER_BUILD.md)。
+运行 `npm run check` 执行核心测试（当前 380/380）。安装 `tests/real-dsh` 的固定依赖后运行 `tests/real-dsh/smoke.mjs` 与 `tests/real-dsh/plugin-smoke.mjs` 验证真实 DSH 生命周期与工具入口；DSH 原生调度另由单元/集成测试及安装中的 DSH 0.4.1-alpha.1 真实 `SubagentRuntime` 宿主级冒烟验证。容器测试步骤见 [隔离构建](CONTAINER_BUILD.md)。仍明确保留的边界：未实现完整事件重放/自动 checkpoint 回滚；未默认注册容器 Adapter；真实模型、外部 REA 服务与目标机器 Docker 验收需单独完成。

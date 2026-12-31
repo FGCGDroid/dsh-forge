@@ -14,10 +14,11 @@ const FLOWS = Object.freeze({
 })
 
 /** Deterministic initial plan. The caller supplies scope and acceptance criteria. */
-export function planGoal({ goal, mode, constraints = [], acceptance, maxTasks = 20 }) {
+export function planGoal({ goal, mode, constraints = [], acceptance, maxTasks = 20, requiredEvidence = [] }) {
   if (typeof goal !== 'string' || !goal.trim() || !Object.hasOwn(FLOWS, mode) ||
       !Array.isArray(constraints) || !Array.isArray(acceptance) || !acceptance.length ||
-      ![...constraints, ...acceptance].every(s => typeof s === 'string' && s.trim())) {
+      ![...constraints, ...acceptance].every(s => typeof s === 'string' && s.trim()) ||
+      !Array.isArray(requiredEvidence)) {
     throw new Error('Goal, mode, constraints and acceptance criteria are required')
   }
   const flow = FLOWS[mode]
@@ -31,7 +32,10 @@ export function planGoal({ goal, mode, constraints = [], acceptance, maxTasks = 
       : stage === 'deliver' && mode !== 'rea' ? [id + ':check', id + ':review']
       : index ? [id + ':' + flow[index - 1][0]] : [],
   }))
-  const plan = { schema_version: '1.0', id, goal, mode, constraints, acceptance, tasks }
+  const plan = {
+    schema_version: '1.0', id, goal, mode, constraints, acceptance, tasks,
+    ...(requiredEvidence.length > 0 ? { requiredEvidence } : {}),
+  }
   const validation = validatePlan(plan)
   if (!validation.valid) throw new PlanValidationError(validation.errors, plan)
   return plan

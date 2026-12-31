@@ -3,6 +3,7 @@ import { randomUUID, createHash } from 'node:crypto'
 import { createTaskState, transition } from './task.js'
 
 const hash = (bytes) => createHash('sha256').update(bytes).digest('hex')
+const FAILURE_STATES = new Set(['failed', 'timed_out', 'cancelled', 'rejected', 'blocked', 'needs_replan'])
 const requireText = (value, name) => {
   if (typeof value !== 'string' || !value.trim()) throw new TypeError(`${name} must be a nonempty string`)
   return value
@@ -148,6 +149,7 @@ export class ForgeStore {
     }
     if (taskIds?.length === 0) return null
     return this.transaction(() => {
+      this.#promoteRetries(project, taskIds)
       const task = this.db.prepare(`SELECT t.* FROM tasks t WHERE t.project_id=? AND t.state='pending'
         ${taskIds ? 'AND t.id IN (' + taskIds.map(() => '?').join(',') + ')' : ''}
         AND NOT EXISTS (SELECT 1 FROM dependencies d JOIN tasks p ON p.id=d.dependency_id
@@ -162,36 +164,201 @@ export class ForgeStore {
     })
   }
 
-  finish(project, id, token, success, artifactHash = null) {
-    if (typeof success !== 'boolean') throw new TypeError('success must be boolean')
-    return this.transaction(() => this.#finish(project, id, token, success, artifactHash))
+  #promoteRetries(project, taskIds) {
+    const now = Date.now()
+    const rows = this.db.prepare(`SELECT id,task_state FROM tasks WHERE project_id=? AND state='retry_wait'
+      ${taskIds ? 'AND id IN (' + taskIds.map(() => '?').join(',') + ')' : ''}`).all(project, ...(taskIds ?? []))
+    const update = this.db.prepare("UPDATE tasks SET state='pending',task_state=? WHERE project_id=? AND id=? AND state='retry_wait'")
+    for (const row of rows) {
+      const parsed = JSON.parse(row.task_state)
+      if (!Number.isSafeInteger(parsed.nextRetryAt) || parsed.nextRetryAt > now) continue
+      let next = move(parsed, 'READY', { reason: 'Retry backoff elapsed' })
+      next = { ...next }
+      delete next.nextRetryAt
+      if (update.run(JSON.stringify(next), project, row.id).changes === 1) {
+        this.event(project, 'task.retry_ready', { id: row.id })
+      }
+    }
   }
 
-  #finish(project, id, token, success, artifactHash) {
+  /** Earliest scheduled retry wall-clock time, or null when none is waiting. */
+  nextRetryAt(project, taskIds) {
+    requireText(project, 'project')
+    if (taskIds !== undefined && (!Array.isArray(taskIds) || taskIds.some((id) => typeof id !== 'string'))) {
+      throw new Error('Invalid task selection')
+    }
+    const row = this.db.prepare(`SELECT MIN(CAST(json_extract(task_state,'$.nextRetryAt') AS INTEGER)) AS next
+      FROM tasks WHERE project_id=? AND state='retry_wait'
+      ${taskIds?.length ? 'AND id IN (' + taskIds.map(() => '?').join(',') + ')' : ''}`)
+      .get(project, ...(taskIds ?? []))
+    return Number.isSafeInteger(row?.next) ? row.next : null
+  }
+
+  /** Recompute dependency-blocked tasks and unblock tasks whose blockers recovered. */
+  reconcileDependencies(project) {
+    return this.transaction(() => this.#reconcileDependencies(project))
+  }
+
+  #reconcileDependencies(project) {
+    if (!this.db.prepare('SELECT id FROM projects WHERE id=?').get(project)) throw new Error('Unknown project')
+    const rows = this.db.prepare('SELECT id,state,task_state FROM tasks WHERE project_id=? ORDER BY rowid').all(project)
+    const deps = new Map(rows.map((row) => [row.id, []]))
+    for (const edge of this.db.prepare(`SELECT d.task_id,d.dependency_id FROM dependencies d
+      JOIN tasks t ON t.id=d.task_id WHERE t.project_id=? ORDER BY d.task_id,d.dependency_id`).all(project)) {
+      deps.get(edge.task_id)?.push(edge.dependency_id)
+    }
+    const byId = new Map(rows.map((row) => [row.id, {
+      id: row.id, state: row.state, stateData: JSON.parse(row.task_state),
+    }]))
+    const saveState = this.db.prepare('UPDATE tasks SET state=?,task_state=? WHERE project_id=? AND id=?')
+    const badIds = () => new Set([...byId.values()].filter((task) => FAILURE_STATES.has(task.state)).map((task) => task.id))
+    let bad = badIds()
+    const unblocked = []
+    const blocked = []
+
+    // Unblock dependency-blocked tasks after their failed/blocked ancestors recover.
+    let unblockedChanged = true
+    while (unblockedChanged) {
+      unblockedChanged = false
+      for (const task of byId.values()) {
+        if (task.state !== 'blocked' || task.stateData.uncertain === true) continue
+        if (!Array.isArray(task.stateData.blockedBy) || task.stateData.blockedBy.length === 0) continue
+        if ((deps.get(task.id) ?? []).some((id) => bad.has(id))) continue
+        const { blockedBy: _blockedBy, blockedReason: _reason, ...clean } = task.stateData
+        const next = move(clean, 'READY', { reason: 'Dependencies recovered' })
+        saveState.run('pending', JSON.stringify(next), project, task.id)
+        this.event(project, 'task.unblocked', { id: task.id, reason: 'Dependencies recovered' })
+        task.state = 'pending'
+        task.stateData = next
+        bad.delete(task.id)
+        unblocked.push(task.id)
+        unblockedChanged = true
+      }
+    }
+
+    // Propagate failure/blocking to every downstream task until stable.
+    let changed = true
+    while (changed) {
+      changed = false
+      for (const task of byId.values()) {
+        if (task.state !== 'pending' || task.stateData.status !== 'READY') continue
+        if (!(deps.get(task.id) ?? []).some((id) => bad.has(id))) continue
+        const blockers = []
+        const seen = new Set()
+        const walk = (id) => {
+          for (const dependency of deps.get(id) ?? []) {
+            if (!bad.has(dependency) || seen.has(dependency)) continue
+            seen.add(dependency)
+            blockers.push(dependency)
+            walk(dependency)
+          }
+        }
+        walk(task.id)
+        if (blockers.length === 0) continue
+        const next = move(task.stateData, 'BLOCKED', { reason: 'Dependency failed or blocked' })
+        next.blockedBy = blockers
+        next.blockedReason = 'Dependency failed or blocked'
+        saveState.run('blocked', JSON.stringify(next), project, task.id)
+        this.event(project, 'task.blocked', { id: task.id, blockedBy: blockers })
+        task.state = 'blocked'
+        task.stateData = next
+        bad.add(task.id)
+        blocked.push(task.id)
+        changed = true
+      }
+    }
+
+    // Refresh transitive root causes on tasks already blocked by dependencies.
+    for (const task of byId.values()) {
+      if (task.state !== 'blocked' || task.stateData.uncertain === true) continue
+      const existing = Array.isArray(task.stateData.blockedBy) ? task.stateData.blockedBy : []
+      if (existing.length === 0) continue
+      const blockers = []
+      const seen = new Set()
+      const walk = (id) => {
+        for (const dependency of deps.get(id) ?? []) {
+          if (!bad.has(dependency) || seen.has(dependency)) continue
+          seen.add(dependency)
+          blockers.push(dependency)
+          walk(dependency)
+        }
+      }
+      walk(task.id)
+      if (JSON.stringify(blockers) !== JSON.stringify(existing)) {
+        const next = { ...task.stateData, blockedBy: blockers }
+        saveState.run('blocked', JSON.stringify(next), project, task.id)
+        this.event(project, 'task.blocked', { id: task.id, blockedBy: blockers, updated: true })
+        task.stateData = next
+      }
+    }
+    return { blocked, unblocked }
+  }
+
+  finish(project, id, token, success, artifactHash = null, options = {}) {
+    if (typeof success !== 'boolean') throw new TypeError('success must be boolean')
+    return this.transaction(() => {
+      const finished = this.#finish(project, id, token, success, artifactHash, options)
+      this.#reconcileDependencies(project)
+      return finished
+    })
+  }
+
+  #finish(project, id, token, success, artifactHash, options = {}) {
       if (artifactHash !== null && !this.db.prepare('SELECT hash FROM artifacts WHERE project_id=? AND hash=?').get(project, artifactHash)) {
         throw new Error('Unknown artifact')
       }
-      const state = success ? 'succeeded' : 'failed'
+      const timedOut = !success && options?.timedOut === true
+      const state = success ? 'succeeded' : timedOut ? 'timed_out' : 'failed'
       const task = this.db.prepare("SELECT task_state FROM tasks WHERE project_id=? AND id=? AND state='running' AND lease_token=? AND lease_until>?")
         .get(project, id, token, Date.now())
       if (!task) throw new Error('Invalid or expired task lease')
-      const next = move(JSON.parse(task.task_state), state.toUpperCase())
+      let next = move(JSON.parse(task.task_state), state.toUpperCase(), {
+        reason: options?.reason,
+        actor: options?.actor,
+      })
+      if (success && options?.verification) {
+        next = { ...next, verification: { ...options.verification } }
+      }
+      if (!success) {
+        next = {
+          ...next,
+          ...(options?.errorClass ? { lastErrorClass: String(options.errorClass) } : {}),
+          ...(options?.reason ? { lastError: String(options.reason) } : {}),
+          ...(options?.cancelConfirmed !== undefined ? { cancelConfirmed: options.cancelConfirmed } : {}),
+          ...(options?.uncertain ? { uncertain: true } : {}),
+        }
+      }
       const result = this.db.prepare(`UPDATE tasks SET state=?,lease_token=NULL,lease_until=NULL,task_state=?
         WHERE project_id=? AND id=? AND state='running' AND lease_token=? AND lease_until>?`)
         .run(state, JSON.stringify(next), project, id, token, Date.now())
       if (result.changes !== 1) throw new Error('Invalid or expired task lease')
-      this.event(project, 'task.finished', { id, state, artifactHash })
+      this.event(project, 'task.finished', {
+        id, state, artifactHash,
+        ...(options?.reason ? { reason: String(options.reason) } : {}),
+        ...(options?.errorClass ? { errorClass: String(options.errorClass) } : {}),
+        ...(timedOut ? { timedOut: true } : {}),
+        ...(options?.cancelConfirmed !== undefined ? { cancelConfirmed: options.cancelConfirmed } : {}),
+        ...(options?.uncertain ? { uncertain: true } : {}),
+        ...(success && options?.verification ? { verification: { ...options.verification } } : {}),
+      })
+      return next
   }
 
   /** Register the output and finish the leased task in one transaction. */
-  complete(project, id, token, content, mediaType = 'application/json') {
+  complete(project, id, token, content, mediaType = 'application/json', options = {}) {
     requireText(mediaType, 'mediaType')
     const bytes = Buffer.from(content), digest = hash(bytes)
     return this.transaction(() => {
       this.db.prepare('INSERT OR IGNORE INTO artifacts(project_id,hash,media_type,content) VALUES(?,?,?,?)')
         .run(project, digest, mediaType, bytes)
-      this.#finish(project, id, token, true, digest)
+      this.#finish(project, id, token, true, digest, options)
       this.event(project, 'artifact.registered', { hash: digest, size: bytes.length })
+      if (options?.verification) {
+        this.event(project, 'task.verified', {
+          id, artifactHash: digest, ...options.verification,
+        })
+      }
+      this.#reconcileDependencies(project)
       return digest
     })
   }
@@ -216,12 +383,18 @@ export class ForgeStore {
       const rows = this.db.prepare("SELECT id,task_state FROM tasks WHERE project_id=? AND state='running' AND lease_until<=?")
         .all(project, Date.now())
       const expired = rows.map(t => t.id)
-      const reset = this.db.prepare("UPDATE tasks SET state='pending',lease_token=NULL,lease_until=NULL,task_state=? WHERE id=?")
+      const reset = this.db.prepare("UPDATE tasks SET state='blocked',lease_token=NULL,lease_until=NULL,task_state=? WHERE project_id=? AND id=? AND state='running'")
       for (const row of rows) {
-        const failed = move(JSON.parse(row.task_state), 'FAILED', { reason: 'Lease expired' })
-        reset.run(JSON.stringify(move(failed, 'READY', { reason: 'Recovery' })), row.id)
+        let next = move(JSON.parse(row.task_state), 'BLOCKED', { reason: 'Lease expired; execution state unknown' })
+        next = { ...next, uncertain: true, recoveryBlocked: true, leaseExpired: true }
+        reset.run(JSON.stringify(next), project, row.id)
       }
-      if (expired.length) this.event(project, 'tasks.recovered', { ids: expired })
+      if (expired.length) {
+        this.event(project, 'tasks.recovered', {
+          ids: expired, blocked: true, reason: 'Lease expired; execution state unknown',
+        })
+        this.#reconcileDependencies(project)
+      }
       return expired
     })
   }
@@ -246,29 +419,96 @@ export class ForgeStore {
   }
 
   /** Pause invalidates the worker lease. Resume creates a new run on the next claim. */
-  pause(project, id, token) {
+  pause(project, id, token, options = {}) {
+    return this.transaction(() => {
+      const row = this.db.prepare(`SELECT state,task_state FROM tasks WHERE project_id=? AND id=? AND lease_token=?
+        AND ((state='running' AND lease_until>?) OR state='cancel_requested')`).get(project, id, token, Date.now())
+      if (!row) throw new Error('Invalid or expired task lease')
+      let next = move(JSON.parse(row.task_state), 'PAUSED', { reason: options.reason ?? 'Paused' })
+      if (options.uncertain) next = { ...next, uncertain: true, cancelConfirmed: false }
+      if (options.cancelRequested) next = { ...next, cancelRequested: true }
+      this.db.prepare("UPDATE tasks SET state='paused',lease_token=NULL,lease_until=NULL,task_state=? WHERE project_id=? AND id=?")
+        .run(JSON.stringify(next), project, id)
+      this.event(project, 'task.paused', { id, ...(options.uncertain ? { uncertain: true } : {}) })
+      this.#reconcileDependencies(project)
+      return next
+    })
+  }
+
+  /** Ask a running task to cancel and wait for an explicit adapter confirmation. */
+  requestCancel(project, id, token, reason = 'Cancellation requested') {
     return this.transaction(() => {
       const row = this.db.prepare("SELECT task_state FROM tasks WHERE project_id=? AND id=? AND state='running' AND lease_token=? AND lease_until>?")
         .get(project, id, token, Date.now())
       if (!row) throw new Error('Invalid or expired task lease')
-      const next = move(JSON.parse(row.task_state), 'PAUSED')
-      this.db.prepare("UPDATE tasks SET state='paused',lease_token=NULL,lease_until=NULL,task_state=? WHERE id=?")
-        .run(JSON.stringify(next), id)
-      this.event(project, 'task.paused', { id })
+      const next = move(JSON.parse(row.task_state), 'CANCEL_REQUESTED', { reason })
+      this.db.prepare("UPDATE tasks SET state='cancel_requested',task_state=? WHERE project_id=? AND id=?")
+        .run(JSON.stringify(next), project, id)
+      this.event(project, 'task.cancel_requested', { id, reason })
+      return next
+    })
+  }
+
+  /** Only an explicit adapter confirmation may move CANCEL_REQUESTED to CANCELLED. */
+  confirmCancel(project, id, token) {
+    return this.transaction(() => {
+      const row = this.db.prepare("SELECT task_state FROM tasks WHERE project_id=? AND id=? AND state='cancel_requested' AND lease_token=?")
+        .get(project, id, token)
+      if (!row) throw new Error('Cancellation is not pending for this task')
+      const next = move(JSON.parse(row.task_state), 'CANCELLED', { reason: 'Adapter confirmed cancellation' })
+      this.db.prepare("UPDATE tasks SET state='cancelled',lease_token=NULL,lease_until=NULL,task_state=? WHERE project_id=? AND id=?")
+        .run(JSON.stringify(next), project, id)
+      this.event(project, 'task.cancelled', { id, confirmed: true })
+      this.#reconcileDependencies(project)
+      return next
+    })
+  }
+
+  /** Mark a task as requiring a new plan/revision; the current plan is retained. */
+  needsReplan(project, id, token, options = {}) {
+    return this.transaction(() => {
+      const row = this.db.prepare("SELECT task_state FROM tasks WHERE project_id=? AND id=? AND state='running' AND lease_token=? AND lease_until>?")
+        .get(project, id, token, Date.now())
+      if (!row) throw new Error('Invalid or expired task lease')
+      const reason = typeof options.reason === 'string' && options.reason.trim() !== ''
+        ? options.reason : 'Task requires replanning'
+      let next = move(JSON.parse(row.task_state), 'NEEDS_REPLAN', { reason })
+      next.replanReason = reason
+      if (typeof options.errorCode === 'string' && options.errorCode !== '') next.errorCode = options.errorCode
+      this.db.prepare("UPDATE tasks SET state='needs_replan',lease_token=NULL,lease_until=NULL,task_state=? WHERE project_id=? AND id=?")
+        .run(JSON.stringify(next), project, id)
+      this.event(project, 'task.needs_replan', {
+        id, reason, ...(options.errorCode ? { errorCode: options.errorCode } : {}),
+      })
+      this.#reconcileDependencies(project)
       return next
     })
   }
 
   /** Explicitly resume a paused task or retry a failed one within an attempt budget. */
-  requeue(project, id, maxAttempts = 3) {
+  requeue(project, id, maxAttempts = 3, options = {}) {
     if (!Number.isSafeInteger(maxAttempts) || maxAttempts < 1) throw new Error('Invalid attempt budget')
+    const delayMs = options?.delayMs ?? 0
+    if (!Number.isSafeInteger(delayMs) || delayMs < 0 || delayMs > 300000) throw new Error('Invalid retry delay')
     return this.transaction(() => {
       const row = this.db.prepare('SELECT state,attempts,task_state FROM tasks WHERE project_id=? AND id=?').get(project, id)
-      if (!row || !['paused', 'failed'].includes(row.state)) throw new Error('Task cannot be requeued')
+      if (!row || !['paused', 'failed', 'blocked', 'timed_out'].includes(row.state)) throw new Error('Task cannot be requeued')
       if (row.attempts >= maxAttempts) throw new Error('Attempt budget exhausted')
-      const next = move(JSON.parse(row.task_state), 'READY', { reason: 'Explicit requeue' })
-      this.db.prepare("UPDATE tasks SET state='pending',task_state=? WHERE id=?").run(JSON.stringify(next), id)
-      this.event(project, 'task.requeued', { id })
+      const { blockedBy: _blockedBy, blockedReason: _blockedReason, uncertain: _uncertain,
+        recoveryBlocked: _recoveryBlocked, leaseExpired: _leaseExpired, ...clean } = JSON.parse(row.task_state)
+      let next = move(clean, 'READY', { reason: delayMs > 0 ? 'Retry scheduled' : 'Explicit requeue' })
+      if (delayMs > 0) {
+        next = move(next, 'RETRY_WAIT', { reason: 'Retry backoff' })
+        next = { ...next, nextRetryAt: Date.now() + delayMs }
+        this.db.prepare("UPDATE tasks SET state='retry_wait',lease_token=NULL,lease_until=NULL,task_state=? WHERE project_id=? AND id=?")
+          .run(JSON.stringify(next), project, id)
+        this.event(project, 'task.retry_wait', { id, fromState: row.state, delayMs, retryAt: next.nextRetryAt })
+      } else {
+        this.db.prepare("UPDATE tasks SET state='pending',lease_token=NULL,lease_until=NULL,task_state=? WHERE project_id=? AND id=?")
+          .run(JSON.stringify(next), project, id)
+      }
+      this.event(project, 'task.requeued', { id, fromState: row.state, delayed: delayMs > 0 })
+      this.#reconcileDependencies(project)
       return next
     })
   }
@@ -279,9 +519,10 @@ export class ForgeStore {
       const row = this.db.prepare('SELECT task_state FROM tasks WHERE project_id=? AND id=?').get(project, id)
       if (!row) throw new Error('Unknown task')
       const next = move(JSON.parse(row.task_state), 'CANCELLED')
-      this.db.prepare("UPDATE tasks SET state='cancelled',lease_token=NULL,lease_until=NULL,task_state=? WHERE id=?")
-        .run(JSON.stringify(next), id)
+      this.db.prepare("UPDATE tasks SET state='cancelled',lease_token=NULL,lease_until=NULL,task_state=? WHERE project_id=? AND id=?")
+        .run(JSON.stringify(next), project, id)
       this.event(project, 'task.cancelled', { id })
+      this.#reconcileDependencies(project)
       return next
     })
   }
@@ -360,7 +601,16 @@ export class ForgeStore {
   checkpoint(project) {
     return this.transaction(() => {
       if (!this.db.prepare('SELECT id FROM projects WHERE id=?').get(project)) throw new Error('Unknown project')
+      const createdAt = Date.now()
+      const id = randomUUID()
+      // Record the checkpoint event before snapshotting so a freshly created
+      // checkpoint is immediately current and never stale against its own event.
+      this.event(project, 'checkpoint.created', { id })
+      const eventSeq = this.db.prepare('SELECT COALESCE(MAX(seq),0) AS seq FROM events WHERE project_id=?').get(project).seq
       const snapshot = {
+        dbVersion: 4,
+        revision: eventSeq,
+        createdAt,
         tasks: this.db.prepare('SELECT id,title,state,attempts,task_state FROM tasks WHERE project_id=? ORDER BY rowid').all(project)
           .map(({ task_state, ...task }) => ({ ...task, taskState: JSON.parse(task_state) })),
         dependencies: this.db.prepare(`SELECT d.* FROM dependencies d JOIN tasks t ON t.id=d.task_id
@@ -368,11 +618,9 @@ export class ForgeStore {
         artifacts: this.db.prepare('SELECT hash,media_type FROM artifacts WHERE project_id=? ORDER BY hash').all(project),
         evidence: this.db.prepare('SELECT id FROM evidence WHERE project_id=? ORDER BY id').all(project),
         verifications: this.db.prepare('SELECT id FROM evidence_verifications WHERE project_id=? ORDER BY id').all(project),
-        eventSeq: this.db.prepare('SELECT COALESCE(MAX(seq),0) AS seq FROM events WHERE project_id=?').get(project).seq,
+        eventSeq,
       }
-      const id = randomUUID()
-      this.db.prepare('INSERT INTO checkpoints VALUES(?,?,?,?,?)').run(id, project, 1, JSON.stringify(snapshot), Date.now())
-      this.event(project, 'checkpoint.created', { id })
+      this.db.prepare('INSERT INTO checkpoints VALUES(?,?,?,?,?)').run(id, project, 1, JSON.stringify(snapshot), createdAt)
       return { id, schemaVersion: 1, snapshot }
     })
   }
@@ -381,7 +629,21 @@ export class ForgeStore {
     const row = this.db.prepare('SELECT schema_version,snapshot FROM checkpoints WHERE project_id=? AND id=?').get(project, id)
     if (!row) throw new Error('Unknown checkpoint')
     if (row.schema_version !== 1) throw new Error('Unsupported checkpoint version')
-    return { id, schemaVersion: row.schema_version, snapshot: JSON.parse(row.snapshot) }
+    const snapshot = JSON.parse(row.snapshot)
+    if (snapshot.dbVersion !== undefined && snapshot.dbVersion !== 4) {
+      throw new Error('Checkpoint database version mismatch')
+    }
+    return { id, schemaVersion: row.schema_version, snapshot }
+  }
+
+  /** Compare-and-swap guard: a checkpoint is current only when no event happened since it. */
+  verifyCheckpoint(project, id) {
+    const checkpoint = this.loadCheckpoint(project, id)
+    const currentEventSeq = this.db.prepare('SELECT COALESCE(MAX(seq),0) AS seq FROM events WHERE project_id=?').get(project).seq
+    if (checkpoint.snapshot.eventSeq !== currentEventSeq) {
+      throw new Error('Checkpoint is stale: newer events exist')
+    }
+    return { ...checkpoint, currentEventSeq }
   }
 
   close() { this.db.close() }

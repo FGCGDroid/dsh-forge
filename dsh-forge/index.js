@@ -29,7 +29,7 @@ import {
   task,
 } from './src/core/schema.js'
 import { createTaskState, isTerminal, recoverable, recordRun, transition } from './src/core/task.js'
-import { DECISIONS, POLICY_ID, REGISTRY, decide, grantApproval, verifyApproval } from './src/security/policy.js'
+import { DECISIONS, POLICY_ID, REGISTRY, decide, verifyApproval } from './src/security/policy.js'
 import { PLANNED_ADAPTERS, createRegistry, validateManifest } from './src/adapters/registry.js'
 import { buildReport, checkEvidenceRefs, renderMarkdown, renderReport, SUPPORTED_FORMATS } from './src/reports/report.js'
 import { ForgeService } from './src/orchestration/forge-service.js'
@@ -53,6 +53,7 @@ export const ORCHESTRATION_TOOL_NAMES = Object.freeze([
   'forge_approve',
   'forge_cancel',
   'forge_report',
+  'forge_evidence',
 ])
 
 /** 对外声明的依赖（都不在 inject 里：缺了也不该拖挂本插件） */
@@ -160,7 +161,11 @@ export function toolDefinition(deps = {}) {
       if (action === 'policy') {
         const input = args?.input ?? {}
         if (input.kind === 'grant') {
-          return grantApproval({ action: input.action, scope: input.scope ?? null, actor: input.actor ?? null })
+          return {
+            ok: false,
+            error_code: 'POLICY_HOST_ONLY',
+            error: '模型面不允许签发审批；审批只能由受信宿主通过 ForgeService.approve（DSH 用户确认入口 forge_approve）签发。',
+          }
         }
         if (input.kind === 'verify') {
           return verifyApproval(input.approval, { action: input.action, scope: input.scope ?? null }, input.now)
@@ -240,7 +245,7 @@ export function orchestrationToolDefinitions(service) {
       name: 'forge_plan',
       description:
         '生成并通过统一 PlanValidator 的计划（REA / Craft / Hybrid DAG），持久化计划、任务与工作流元数据到 Forge DurableStore，返回 workflowId / planId / planHash。'
-        + '只创建计划，不执行任务，不调用外部适配器。',
+        + '只创建计划，不执行任务，不调用外部适配器。可用 replanOf 基于旧工作流创建新的 revision，旧计划与失败记录保持不可变。',
       parameters: {
         type: 'object',
         properties: {
@@ -251,6 +256,32 @@ export function orchestrationToolDefinitions(service) {
           maxTasks: { type: 'integer', minimum: 1, maximum: 100, description: '任务预算上限（默认 20）' },
           projectId: { type: 'string', minLength: 1, description: '可选：已有项目 id' },
           projectName: { type: 'string', minLength: 1, description: '可选：新项目名称（与 projectId 互斥）' },
+          replanOf: { type: 'string', minLength: 1, description: '可选：旧 workflowId；在其项目内创建修订计划并保留旧计划' },
+          replanReason: { type: 'string', minLength: 1, description: '可选：重规划原因（需与 replanOf 搭配）' },
+          requiredEvidence: {
+            type: 'array',
+            description: '可选：Craft/交付阶段前必须满足的证据需求',
+            items: {
+              type: 'object',
+              properties: {
+                kind: { type: 'string', minLength: 1 },
+                scope: { type: 'array', items: { type: 'string', minLength: 1 } },
+                minTrust: { type: 'string', enum: ['observed', 'validated'] },
+              },
+              required: ['kind'],
+              additionalProperties: false,
+            },
+          },
+          specRef: {
+            type: 'object',
+            description: '可选：规格引用（sha256/revision/uri）；与计划绑定并写入报告',
+            properties: {
+              sha256: { type: 'string', pattern: '^[a-f0-9]{64}$' },
+              revision: { type: 'integer', minimum: 1 },
+              uri: { type: 'string', minLength: 1 },
+            },
+            additionalProperties: false,
+          },
         },
         required: ['goal', 'mode', 'acceptance'],
         additionalProperties: false,
@@ -339,6 +370,40 @@ export function orchestrationToolDefinitions(service) {
         return call(() => service.report(args ?? {}))
       },
     },
+    {
+      name: 'forge_evidence',
+      description:
+        '操作项目的证据账本：append 追加证据并登记原始 artifact（可传 artifactHash 或 artifactContent），list/search/revisions 只读查询，'
+        + 'verify 用独立支持证据复核。证据需显式来源、状态与限制说明；证据不足时工作流会停在 needs_replan，而不是伪造通过。',
+      parameters: {
+        type: 'object',
+        properties: {
+          action: { type: 'string', enum: ['append', 'list', 'search', 'verify', 'revisions'] },
+          workflowId: { type: 'string', minLength: 1 },
+          planId: { type: 'string', minLength: 1 },
+          projectId: { type: 'string', minLength: 1 },
+          evidence: { type: 'object', additionalProperties: true },
+          visibility: { type: 'string', enum: ['public-observation', 'user-requirement', 'internal-analysis', 'derived'] },
+          artifactHash: { type: 'string', minLength: 1 },
+          artifactContent: {},
+          mediaType: { type: 'string', minLength: 1 },
+          evidenceId: { type: 'string', minLength: 1 },
+          supportingId: { type: 'string', minLength: 1 },
+          verifier: { type: 'string', minLength: 1 },
+          result: { type: 'string', enum: ['confirmed', 'rejected'] },
+          query: { type: 'string', minLength: 1 },
+          status: { type: 'string', enum: ['OBSERVED', 'DERIVED', 'INFERRED', 'UNKNOWN'] },
+          taskId: { type: 'string', minLength: 1 },
+          limit: { type: 'integer', minimum: 1, maximum: 5000 },
+        },
+        required: ['action'],
+        additionalProperties: false,
+      },
+      output: output(),
+      async execute(args) {
+        return call(() => service.evidence(args ?? {}))
+      },
+    },
   ]
 }
 
@@ -366,6 +431,7 @@ export function apply(ctx, config = {}) {
     ...(options.maxExecutions !== undefined ? { maxExecutions: options.maxExecutions } : {}),
     ...(options.maxAttempts !== undefined ? { maxAttempts: options.maxAttempts } : {}),
     ...(options.shouldRetry !== undefined ? { shouldRetry: options.shouldRetry } : {}),
+    ...(options.independentVerify !== undefined ? { independentVerify: options.independentVerify } : {}),
     ...(options.adapters !== undefined ? { adapters: options.adapters } : {}),
   })
   let subagents
@@ -385,9 +451,17 @@ export function apply(ctx, config = {}) {
     throw new Error('DSH native scheduling was requested but ctx.get("subagents") is unavailable')
   }
   if (options.native !== false && nativeAvailable && !configuredAdapters.has('dsh-native')) {
+    const rolePresets = nativeOptions.rolePresets ?? options.rolePresets ?? {
+      architect: 'forge-readonly',
+      reviewer: 'forge-readonly',
+      'evidence-analyst': 'forge-readonly',
+    }
     const registered = service.registerAdapter('dsh-native', createDshNativeAdapter({
       subagents,
       providerName: nativeProvider,
+      rolePresets,
+      ...(nativeOptions.restrictedRoles !== undefined ? { restrictedRoles: nativeOptions.restrictedRoles } : {}),
+      ...(nativeOptions.strictRoleIsolation !== undefined ? { strictRoleIsolation: nativeOptions.strictRoleIsolation } : {}),
     }))
     if (!registered.ok) throw new Error(registered.error ?? 'Failed to register dsh-native adapter')
   }

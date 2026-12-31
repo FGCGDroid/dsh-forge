@@ -1,9 +1,24 @@
 import { decide } from '../security/policy.js'
+import { createHash } from 'node:crypto'
 
-/** Bind approval to the project, task, adapter and attempt. The caller owns approval storage. */
+/** Stable digest of the task parameters an execution approval is bound to. */
+export function approvalTaskDigest(task) {
+  const stable = {
+    id: task?.id,
+    title: task?.title,
+    stage: task?.stage,
+    role: task?.role,
+    dependencies: Array.isArray(task?.dependencies) ? [...task.dependencies].sort() : [],
+  }
+  return createHash('sha256').update(JSON.stringify(stable)).digest('hex')
+}
+
+/** Bind approval to the project, task content digest, adapter and attempt. The caller owns approval storage. */
 export function createPolicyAuthorizer(findApproval = () => null) {
   return async ({ project, task, adapterName }) => {
-    const scope = { project, taskId: task.id, adapterName, attempt: task.attempt }
+    const scope = {
+      project, taskId: task.id, taskHash: approvalTaskDigest(task), adapterName, attempt: task.attempt,
+    }
     const approval = await findApproval(scope)
     return decide({ action: 'adapter.execute', capability: 'EXECUTE', scope, approval }).decision === 'ALLOW'
   }
@@ -27,72 +42,280 @@ export class AdapterRegistry {
   has(name) {
     return this.#adapters.has(name)
   }
+  names() {
+    return [...this.#adapters.keys()]
+  }
+  /** Shut down every registered adapter with a bounded, reportable cleanup. */
+  async shutdownAll({ timeoutMs = 5000, context = {} } = {}) {
+    const report = []
+    for (const [name, adapter] of this.#adapters) {
+      if (typeof adapter.shutdown !== 'function') {
+        report.push({ name, status: 'not-implemented' })
+        continue
+      }
+      let timer
+      try {
+        const result = await Promise.race([
+          Promise.resolve().then(() => adapter.shutdown(context)),
+          new Promise((_, reject) => {
+            timer = setTimeout(() => reject(new Error('Adapter shutdown timed out')), timeoutMs)
+            timer.unref?.()
+          }),
+        ])
+        report.push({ name, status: 'ok', ...(result && typeof result === 'object' ? { result } : {}) })
+      } catch (error) {
+        report.push({ name, status: 'failed', error: errorText(error) })
+      } finally {
+        if (timer) clearTimeout(timer)
+      }
+    }
+    return report
+  }
 }
 
-/** Run ready tasks until none remain. Adapter selection is supplied by the caller. */
+const errorText = (error) => error instanceof Error ? error.message : String(error)
+const withCode = (message, code) => Object.assign(new Error(message), { code })
+
+function errorClassOf(error) {
+  const code = typeof error?.code === 'string' ? error.code.toLowerCase() : ''
+  const message = errorText(error).toLowerCase()
+  if (code === 'task_timeout' || message.includes('timed out') || message.includes('timeout')) return 'timeout'
+  if (code === 'run_cancelled' || message.includes('aborted') || message.includes('cancelled')) return 'cancelled'
+  if (code === 'authorization_denied' || message.includes('execution denied') || message.includes('approval')) return 'authorization_denied'
+  if (code === 'verification_failed' || message.includes('verification failed')) return 'verification_failed'
+  if (code) return code
+  return 'execution'
+}
+
+const NO_AUTO_RETRY = new Set([
+  'authorization_denied', 'verification_failed', 'policy', 'validation', 'cancelled', 'timeout',
+  'needs_replan', 'evidence_insufficient', 'spec_stale',
+])
+const defaultRetryDelay = (_error, task) => Math.min(300000,
+  1000 * 2 ** Math.max(0, task.attempt - 1)) + Math.floor(Math.random() * 250)
+
+function cancellationSupported(adapter) {
+  return typeof adapter?.cancel === 'function' && adapter.cancelSupported !== false
+}
+
+async function requestAdapterCancel(adapter, execution, reason, context, graceMs) {
+  if (!cancellationSupported(adapter)) {
+    return { supported: false, confirmed: false, reason: 'Adapter does not declare cancellation support' }
+  }
+  let timer
+  try {
+    const result = await Promise.race([
+      Promise.resolve().then(() => adapter.cancel(execution, reason, context)),
+      new Promise((resolve) => {
+        timer = setTimeout(() => resolve({
+          supported: true, confirmed: false, reason: 'Cancellation confirmation timed out',
+        }), graceMs)
+        timer.unref?.()
+      }),
+    ])
+    if (result === true || result?.confirmed === true) return { supported: true, confirmed: true }
+    return {
+      supported: true,
+      confirmed: false,
+      reason: typeof result?.reason === 'string' ? result.reason : 'Cancellation not confirmed',
+    }
+  } catch (error) {
+    return { supported: true, confirmed: false, reason: errorText(error) }
+  } finally {
+    if (timer) clearTimeout(timer)
+  }
+}
+
+/**
+ * Run ready tasks until none remain. Adapter selection is supplied by the caller.
+ *
+ * Adapters receive `{ signal, execution, context }`. The execution object carries
+ * executionId, leaseId, fencingToken, idempotencyKey and correlationId. Optional
+ * adapter hooks: cancel(execution, reason, context), shutdown(context).
+ */
 export async function runReadyTasks({ store, project, registry, selectAdapter, authorize, concurrency = 2,
-  timeoutMs = 55000, signal, taskIds, maxExecutions = 1000, maxAttempts = 1, shouldRetry, context, prepareTask }) {
+  timeoutMs = 55000, signal, taskIds, maxExecutions = 1000, maxAttempts = 1, shouldRetry, context,
+  prepareTask, cancelGraceMs = 2000, independentVerify, retryDelayMs = defaultRetryDelay }) {
   if (!Number.isInteger(concurrency) || concurrency < 1 || concurrency > 32) throw new Error('Invalid concurrency')
   if (!Number.isSafeInteger(timeoutMs) || timeoutMs < 1 || timeoutMs > 3600000) throw new Error('Invalid timeout')
   if (typeof authorize !== 'function') throw new Error('An authorization function is required')
   if (!Number.isSafeInteger(maxExecutions) || maxExecutions < 1 || maxExecutions > 100000 ||
       !Number.isSafeInteger(maxAttempts) || maxAttempts < 1 || maxAttempts > 100 ||
+      !Number.isSafeInteger(cancelGraceMs) || cancelGraceMs < 1 || cancelGraceMs > 60000 ||
       (shouldRetry !== undefined && typeof shouldRetry !== 'function')) throw new Error('Invalid execution budget')
+  if (independentVerify !== undefined && typeof independentVerify !== 'function') {
+    throw new Error('independentVerify must be a function')
+  }
+  if (!(typeof retryDelayMs === 'function' ||
+      (Number.isSafeInteger(retryDelayMs) && retryDelayMs >= 0 && retryDelayMs <= 300000))) {
+    throw new Error('retryDelayMs must be a function or an integer between 0 and 300000')
+  }
   const results = []
   let executions = 0
   async function worker() {
     for (;;) {
       if (signal?.aborted || executions >= maxExecutions) return
       const task = store.claim(project, timeoutMs + 5000, taskIds)
-      if (!task) return
+      if (!task) {
+        const next = store.nextRetryAt(project, taskIds)
+        if (next === null || signal?.aborted || executions >= maxExecutions) return
+        await new Promise((resolve) => {
+          const wake = () => {
+            clearTimeout(timer)
+            signal?.removeEventListener('abort', wake)
+            resolve()
+          }
+          const timer = setTimeout(wake, Math.min(300005, Math.max(1, next - Date.now() + 5)))
+          signal?.addEventListener('abort', wake, { once: true })
+          if (signal?.aborted) wake()
+        })
+        continue
+      }
       executions++
       const controller = new AbortController()
-      const forwardAbort = () => controller.abort(new Error('Run cancelled'))
+      let timedOut = false
+      const forwardAbort = () => controller.abort(
+        signal.reason instanceof Error ? signal.reason : withCode('Run cancelled', 'RUN_CANCELLED'),
+      )
       signal?.addEventListener('abort', forwardAbort, { once: true })
       if (signal?.aborted) forwardAbort()
-      const timer = setTimeout(() => controller.abort(new Error('Execution timed out')), timeoutMs)
+      const timer = setTimeout(() => {
+        timedOut = true
+        controller.abort(withCode('Execution timed out', 'TASK_TIMEOUT'))
+      }, timeoutMs)
       const heartbeat = setInterval(() => {
         try { store.heartbeat(project, task.id, task.token, timeoutMs + 5000) }
         catch (error) { controller.abort(error) }
       }, Math.min(15000, Math.max(1000, Math.floor(timeoutMs / 2))))
       heartbeat.unref?.()
+      const execution = {
+        executionId: task.runId,
+        leaseId: task.token,
+        fencingToken: task.attempt,
+        idempotencyKey: `${project}:${task.id}`,
+        correlationId: task.runId,
+      }
       let authorized = false
+      let adapter = null
+      let verification = null
       try {
         const adapterTask = typeof prepareTask === 'function' ? await prepareTask(task) : task
         const adapterName = selectAdapter(adapterTask)
-        const adapter = registry.get(adapterName)
-        if (await authorize({ project, task, adapterName }) !== true) throw new Error('Execution denied')
+        adapter = registry.get(adapterName)
+        if (await authorize({ project, task: adapterTask, adapterName, execution }) !== true) {
+          throw withCode('Execution denied', 'AUTHORIZATION_DENIED')
+        }
         authorized = true
         if (controller.signal.aborted) throw controller.signal.reason
-        const aborted = new Promise((_, reject) => controller.signal.addEventListener('abort', () => reject(controller.signal.reason), { once: true }))
+        const aborted = new Promise((_, reject) => controller.signal.addEventListener(
+          'abort', () => reject(controller.signal.reason), { once: true },
+        ))
         const execute = async () => {
-          const output = await adapter.execute(adapterTask, { signal: controller.signal, context })
-          if (await adapter.verify(output, adapterTask) !== true) throw new Error('Artifact verification failed')
+          const output = await adapter.execute(adapterTask, {
+            signal: controller.signal,
+            context: { ...(context ?? {}), execution },
+            execution,
+          })
+          const verdict = await adapter.verify(output, adapterTask, {
+            signal: controller.signal,
+            context: { ...(context ?? {}), execution },
+            execution,
+          })
+          if (verdict !== true && !(verdict && verdict.ok === true)) {
+            throw withCode('Artifact verification failed', 'VERIFICATION_FAILED')
+          }
+          verification = { verifier: adapterName, independent: false, checks: ['adapter-verify'] }
+          if (independentVerify !== undefined) {
+            const independent = await independentVerify({
+              task: adapterTask, output, execution,
+              context: { ...(context ?? {}), execution },
+            })
+            if (independent !== true && !(independent && independent.ok === true)) {
+              throw withCode('Independent verification failed', 'VERIFICATION_FAILED')
+            }
+            verification = {
+              verifier: typeof independent?.verifier === 'string' && independent.verifier.trim() !== ''
+                ? independent.verifier.trim() : 'host-independent-verifier',
+              independent: true,
+              checks: Array.isArray(independent?.checks)
+                ? independent.checks.filter((item) => typeof item === 'string').slice(0, 20)
+                : [],
+            }
+          }
           return output
         }
         const output = await Promise.race([execute(), aborted])
         if (controller.signal.aborted) throw controller.signal.reason
-        const hash = store.complete(project, task.id, task.token, JSON.stringify(output), 'application/json')
-        results.push({ id: task.id, state: 'succeeded', hash })
+        const hash = store.complete(project, task.id, task.token, JSON.stringify(output), 'application/json', {
+          verification,
+        })
+        results.push({ id: task.id, state: 'succeeded', hash, verified: verification?.independent === true })
       } catch (error) {
-        // A lost lease must never be reported as a successful transition.
         try {
-          if (signal?.aborted) {
-            store.pause(project, task.id, task.token)
-            results.push({ id: task.id, state: 'paused' })
-          } else {
-            store.finish(project, task.id, task.token, false)
-            let retry = false
-            if (authorized && !controller.signal.aborted && task.attempt < maxAttempts && shouldRetry) {
-              try { retry = await shouldRetry(error, task) === true } catch { /* Fail closed. */ }
+          if (controller.signal.aborted && (signal?.aborted || timedOut)) {
+            const reason = controller.signal.reason instanceof Error
+              ? controller.signal.reason : new Error('Execution aborted')
+            if (signal?.aborted) {
+              // Cancellation: only an explicit adapter confirmation may produce CANCELLED.
+              try { store.requestCancel(project, task.id, task.token, errorText(reason)) }
+              catch { /* lease may already be invalid; the transition below reports it */ }
+              const cancellation = await requestAdapterCancel(adapter, execution, reason, context, cancelGraceMs)
+              if (cancellation.confirmed) {
+                store.confirmCancel(project, task.id, task.token)
+                results.push({ id: task.id, state: 'cancelled', cancelConfirmed: true })
+              } else {
+                store.pause(project, task.id, task.token, {
+                  uncertain: true, cancelRequested: true, reason: errorText(reason),
+                })
+                results.push({ id: task.id, state: 'paused', cancelConfirmed: false })
+              }
+            } else {
+              // Timeout: record TIMED_OUT; cancel is requested but never assumed successful.
+              const cancellation = await requestAdapterCancel(adapter, execution, reason, context, cancelGraceMs)
+              store.finish(project, task.id, task.token, false, null, {
+                timedOut: true,
+                reason: errorText(reason),
+                errorClass: 'timeout',
+                cancelConfirmed: cancellation.confirmed,
+                uncertain: !cancellation.confirmed,
+              })
+              results.push({ id: task.id, state: 'timed_out', cancelConfirmed: cancellation.confirmed })
             }
-            if (retry) {
-              store.requeue(project, task.id, maxAttempts)
-              results.push({ id: task.id, state: 'retrying', error: String(error.message ?? error) })
-            } else results.push({ id: task.id, state: 'failed', error: String(error.message ?? error) })
+          } else {
+            const code = typeof error?.code === 'string' ? error.code.toUpperCase() : ''
+            if (error?.needsReplan === true || ['NEEDS_REPLAN', 'EVIDENCE_INSUFFICIENT', 'SPEC_STALE'].includes(code)) {
+              store.needsReplan(project, task.id, task.token, {
+                reason: errorText(error), errorCode: code || 'NEEDS_REPLAN',
+              })
+              results.push({ id: task.id, state: 'needs_replan', error: errorText(error), errorClass: code.toLowerCase() })
+            } else {
+              const errorClass = errorClassOf(error)
+              store.finish(project, task.id, task.token, false, null, {
+                reason: errorText(error), errorClass,
+              })
+              results.push({ id: task.id, state: 'failed', error: errorText(error), errorClass })
+              let retry = false
+              if (authorized && !controller.signal.aborted && task.attempt < maxAttempts && shouldRetry &&
+                  !NO_AUTO_RETRY.has(errorClass)) {
+                try { retry = await shouldRetry(error, task) === true } catch { /* fail closed */ }
+              }
+              if (retry) {
+                try {
+                  let delayMs = typeof retryDelayMs === 'function'
+                    ? await retryDelayMs(error, task) : retryDelayMs
+                  if (!Number.isSafeInteger(delayMs) || delayMs < 0 || delayMs > 300000) delayMs = 0
+                  store.requeue(project, task.id, maxAttempts, { delayMs })
+                  results[results.length - 1] = {
+                    id: task.id, state: 'retrying', error: errorText(error), delayMs,
+                  }
+                } catch (retryError) {
+                  results.push({ id: task.id, state: 'uncommitted', error: errorText(retryError) })
+                }
+              }
+            }
           }
         } catch (transitionError) {
-          results.push({ id: task.id, state: 'uncommitted', error: String(transitionError.message ?? transitionError) })
+          results.push({ id: task.id, state: 'uncommitted', error: errorText(transitionError) })
         }
       } finally {
         clearTimeout(timer)

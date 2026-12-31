@@ -11,11 +11,11 @@
 <br />
 
 ![mode](https://img.shields.io/badge/mode-forge-0ea5e9?style=flat-square)
-![version](https://img.shields.io/badge/version-1.2.0-0ea5e9?style=flat-square)
+![version](https://img.shields.io/badge/version-1.3.0-0ea5e9?style=flat-square)
 ![license](https://img.shields.io/badge/license-MIT-22c55e?style=flat-square)
 ![node](https://img.shields.io/badge/node-%E2%89%A522-339933?style=flat-square)
 ![deps](https://img.shields.io/badge/runtime%20deps-0-64748b?style=flat-square)
-![tests](https://img.shields.io/badge/tests-364%20passing-22c55e?style=flat-square)
+![tests](https://img.shields.io/badge/tests-381%20passing-22c55e?style=flat-square)
 
 
 </div>
@@ -46,7 +46,7 @@
 
 ```diff
 + 证据分四态，每态有强约束    → "猜的"写不进 OBSERVED
-+ 任务状态机 10 态，跳步即拒  → 暂停后不许后台继续
++ 任务状态机 15 态，跳步即拒  → 失败传播、取消确认、超时与重规划有明确状态
 + 工具显式注册，未登记即 DENY → 策略自身出错也 DENY（失败关闭）
 + 写操作绑定审批摘要          → 参数一改，旧审批立即作废
 ```
@@ -77,7 +77,7 @@
 无网络能力却要外联 → `DENY`
 写操作无审批 → `REQUIRE_APPROVAL`
 
-审批 = `sha256(action + 参数)`，参数一变即失效。
+审批 = `sha256(action + 参数)` + 一次性 nonce；任务参数变化即失效。
 
 </td>
 <td width="33%" valign="top">
@@ -130,7 +130,7 @@ flowchart TB
 
     subgraph CORE["Shared Core"]
         SC["schema<br/>6 类实体"]
-        TK["task<br/>10 态状态机"]
+        TK["task<br/>15 态状态机"]
         RP["report<br/>JSON / Markdown"]
     end
 
@@ -174,7 +174,7 @@ git clone https://github.com/FGCGDroid/dsh-forge.git
 cd dsh-forge/dsh-forge
 
 node examples/run-demo.mjs   # 不装 DSH 也能跑：非法证据被拒 → 跳步被拒 → DENY → 审批失效 → 报告
-npm run check                # 结构 + 技能目录预检 + 环境 + 364 项测试
+npm run check                # 结构 + 技能目录预检 + 环境 + 381 项测试
 
 # 重新生成上面那张演示图（两步：抓真实输出 → 渲染 SVG）
 node examples/run-demo.mjs > ../docs/demo/run-demo.log
@@ -193,8 +193,8 @@ pnpm add link:<本目录绝对路径>
 或者直接用发布包：
 
 ```bash
-# 从 Releases 下载 dsh-forge-1.2.0.tgz 后
-pnpm add file:C:/path/to/dsh-forge-1.2.0.tgz
+# 从 Releases 下载 dsh-forge-1.3.0.tgz 后
+pnpm add file:C:/path/to/dsh-forge-1.3.0.tgz
 ```
 
 包的 SHA-256 与内容清单见 [发布说明](docs/RELEASE_NOTES.md)。
@@ -204,9 +204,9 @@ pnpm add file:C:/path/to/dsh-forge-1.2.0.tgz
 | 层 | 有 | 没有（明确不宣称） |
 |---|:--|---|
 | 契约 | ✅ 6 类实体 · 8 份 JSON Schema · 版本兼容判定 | — |
-| 状态机 | ✅ 10 态 · 严格迁移表 · 终态不可迁 · 恢复规则 | ❌ 完整失败传播 / 重规划（P1-A 后续） |
-| 编排 | ✅ PlanValidator · DurableStore · Runtime · ForgeService · 6 个 DSH 编排工具 · DSH 原生子智能体执行 | ❌ 取消确认/fencing、跨重启恢复、重试与证据闭环加固（P1/P2 后续） |
-| 安全 | ✅ 默认拒绝 · 审批绑定 · 路径边界 · 配额 · 超时 · 注入识别 · 脱敏 · 审计 | ❌ **沙箱**（靠 OS/容器） |
+| 状态机 | ✅ 15 态 · 严格迁移表 · 终态不可迁 · 失败传播/阻塞 · 取消确认 · 超时 · 重试退避 · 重规划 | — |
+| 编排 | ✅ PlanValidator · DurableStore · Runtime · ForgeService · 7 个编排工具（含 `forge_evidence`）· 一次性审批 · 独立宿主验证记录 · 证据 revision/binding/stale | ❌ 完整事件重放与自动 checkpoint 回滚（当前是持久化状态 + 事件审计） |
+| 安全 | ✅ 默认拒绝 · 审批 taskHash/nonce/一次性 · 模型面无签发入口 · 角色只读预设 · 不可信数据边界 · 路径边界 · 配额 · 脱敏 · 审计 | ❌ **通用沙箱**（靠宿主/OS；容器适配器需显式接入） |
 | 报告 | ✅ JSON / Markdown · 十一项内容 · 证据引用校验 | ❌ HTML / SARIF |
 | 适配器 | ✅ DSH 原生子智能体（`dsh-native`，沿用当前 DSH 预设/工具/模型）· 外部 Adapter 按 role 注册覆盖 | ❌ 内置 Ghidra/JADX/Frida/Playwright 等外部实现 |
 | CLI | ✅ `doctor` `schema` `policy check` `adapter list` | ❌ `rea` / `craft` 子命令（属产品，明确失败） |
@@ -221,7 +221,7 @@ pnpm add file:C:/path/to/dsh-forge-1.2.0.tgz
 | 2 | 不拦模型：绕开 `forge` 直接用 fs/shell 工具 | 宿主的工具策略 |
 | 3 | 不解析二进制：解析器内存安全不在本仓库 | 产品包 + 隔离环境 |
 | 4 | 不内置外部应用适配器：默认执行者是 DSH 托管子智能体；如需外部分析程序，仍由宿主显式注册 Adapter 并承担权限责任 | DSH 宿主预设 / 宿主注册 Adapter |
-| 5 | 恢复语义未完成：重启后能读持久化状态，但租约恢复、失败传播、重规划还未完成 | P1/P2 后续阶段 |
+| 5 | 完整事件重放/自动 checkpoint 回滚、真实模型与外部分析服务验收、默认真实 Docker 接入未完成或有环境前提 | 后续版本 / 目标部署环境 |
 
 `docs/SECURITY_POLICY.md` 与 `docs/THREAT_MODEL.md` 逐条写了"谁负责挡"。
 
@@ -229,8 +229,8 @@ pnpm add file:C:/path/to/dsh-forge-1.2.0.tgz
 
 | 项 | 状态 |
 |---|---|
-| 测试 | ✅ 364 项（含 P0-A PlanValidator、P0-B ForgeService/DSH 编排入口、DSH 原生子智能体调度） |
-| 结构校验 | ✅ 预设 16 行 · 三个 `!!js` 表达式零抛错 |
+| 测试 | ✅ 381 项（含 P1-A/B/C 状态机、取消/超时/重试、证据门禁/绑定/重规划、P2 安全与容器单测） |
+| 结构校验 | ✅ 主预设 16 行 + 只读预设 6 行 · 三个 `!!js` 表达式零抛错 |
 | 平台 | ✅ Windows 11 x64 实测 · ⬜ Ubuntu / macOS 未验证 |
 | 与真实会话联调 | ✅ DSH 0.4.1-alpha.1 真实 `SubagentRuntime` 宿主级冒烟（原生子智能体执行 REA 5/5 任务，测试模型响应）；DSH 0.4.0-rc.1/rc.2 原有宿主冒烟通过；真实模型/外部分析适配器未验证 |
 | 演示素材 | ✅ `docs/demo/demo.svg`（真实 stdout 逐行回放，可复现） |
