@@ -101,6 +101,12 @@ export class ForgeStore {
     })
   }
 
+  getProject(id) {
+    requireText(id, 'id')
+    const row = this.db.prepare('SELECT id,name FROM projects WHERE id=?').get(id)
+    return row === undefined ? null : row
+  }
+
   /** Add a batch atomically, validating dependencies and cycles before writing. */
   addTasks(project, tasks) {
     if (!Array.isArray(tasks) || !tasks.length) throw new TypeError('tasks must be a nonempty array')
@@ -288,6 +294,66 @@ export class ForgeStore {
         .run(project, digest, mediaType, bytes)
       this.event(project, 'artifact.registered', { hash: digest, size: bytes.length })
       return digest
+    })
+  }
+
+  getArtifact(project, hashValue) {
+    requireText(project, 'project')
+    requireText(hashValue, 'hash')
+    const row = this.db.prepare('SELECT hash,media_type,content FROM artifacts WHERE project_id=? AND hash=?')
+      .get(project, hashValue)
+    if (row === undefined) return null
+    return { hash: row.hash, mediaType: row.media_type, content: Buffer.from(row.content) }
+  }
+
+  /** Persist workflow metadata in the append-only event log (no schema change). */
+  recordWorkflow(project, workflow) {
+    requireText(project, 'project')
+    if (workflow === null || typeof workflow !== 'object' || Array.isArray(workflow)) {
+      throw new TypeError('workflow must be an object')
+    }
+    requireText(workflow.workflowId, 'workflowId')
+    requireText(workflow.planId, 'planId')
+    requireText(workflow.planHash, 'planHash')
+    return this.transaction(() => {
+      if (!this.db.prepare('SELECT id FROM projects WHERE id=?').get(project)) throw new Error('Unknown project')
+      this.event(project, 'workflow.created', workflow)
+      return workflow
+    })
+  }
+
+  getWorkflow(workflowId) {
+    requireText(workflowId, 'workflowId')
+    const row = this.db.prepare(`SELECT project_id,payload,created_at FROM events
+      WHERE type='workflow.created' AND json_extract(payload,'$.workflowId')=? ORDER BY seq DESC LIMIT 1`)
+      .get(workflowId)
+    if (row === undefined) return null
+    return { projectId: row.project_id, createdAt: row.created_at, ...JSON.parse(row.payload) }
+  }
+
+  /** Ordered task summaries for a known set of task ids, limited to one project. */
+  listTaskSummaries(project, taskIds) {
+    requireText(project, 'project')
+    if (!Array.isArray(taskIds)) throw new TypeError('taskIds must be an array')
+    if (taskIds.length > 1000 || taskIds.some((id) => typeof id !== 'string' || !id.trim())) {
+      throw new TypeError('taskIds must contain at most 1000 nonempty strings')
+    }
+    if (taskIds.length === 0) return []
+    const placeholders = taskIds.map(() => '?').join(',')
+    const rows = this.db.prepare(`SELECT id,title,state,attempts,task_state,lease_until FROM tasks
+      WHERE project_id=? AND id IN (${placeholders}) ORDER BY rowid`).all(project, ...taskIds)
+    const byId = new Map(rows.map((row) => [row.id, row]))
+    return taskIds.flatMap((id) => {
+      const row = byId.get(id)
+      if (row === undefined) return []
+      return [{
+        id: row.id,
+        title: row.title,
+        state: row.state,
+        attempts: row.attempts,
+        taskState: row.task_state === null ? null : JSON.parse(row.task_state),
+        leaseUntil: row.lease_until,
+      }]
     })
   }
 

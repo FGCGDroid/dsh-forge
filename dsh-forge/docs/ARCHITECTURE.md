@@ -9,7 +9,9 @@ DSH Host / Agent Runtime
         ├── dsh-craft-anything-mode（净室复刻产品，独立仓库）
         └── dsh-forge（本插件 = 合集层）
                 ├── 预设 forge「深锻·合集」
-                ├── 工具 forge（7 个动作）
+                ├── 旧契约工具 forge（7 个动作，兼容保留，进程内状态）
+                ├── ForgeService 单例（Planner / PlanValidator / ForgeStore / Runtime / AdapterRegistry）
+                ├── 编排工具 forge_plan / forge_run / forge_status / forge_approve / forge_cancel / forge_report
                 └── Shared Core + Security Core
 ```
 
@@ -20,6 +22,8 @@ DSH Host / Agent Runtime
 
 ```
 index.js ──► src/cli, src/core, src/security, src/adapters, src/reports
+   │
+   └─ src/orchestration/forge-service.js ──► planner / plan-validator / core/durable-store / orchestration/runtime
    │
    ├─ src/core/schema.js     六类实体（无依赖）
    ├─ src/core/task.js       状态机（只依赖 schema 的枚举）
@@ -46,6 +50,11 @@ index.js ──► src/cli, src/core, src/security, src/adapters, src/reports
 ```
 用户请求
   │
+  ├─ forge_plan ──► ForgeService.plan ──► planGoal → validatePlan → submitPlan → ForgeStore（SQLite）
+  ├─ forge_approve ──► DSH tools/pre-execute ask → ForgeService.approve（限时、绑定 scope）
+  ├─ forge_run ──► ForgeService.run ──► runReadyTasks → 已注册 Adapter.execute/verify
+  ├─ forge_status / forge_cancel / forge_report ──► ForgeService（读取或控制同一 workflowId）
+  │
   ├─ forge action=policy  ──► 决策（ALLOW / DENY / REQUIRE_APPROVAL）
   │                              └─ 需要审批时：grantApproval → 绑定摘要
   ├─ forge action=task    ──► 状态机（10 状态）→ 追加审计
@@ -54,7 +63,8 @@ index.js ──► src/cli, src/core, src/security, src/adapters, src/reports
   └─ forge action=report  ──► 校验 → 渲染 JSON / Markdown
 ```
 
-**没有**任何一条路径会启动子进程或发起网络请求。
+旧契约工具 `forge` 的路径不启动子进程或网络请求；编排工具只通过显式注册的
+Adapter 执行任务，插件本身不内置外部分析/构建适配器，也不把未注册执行器当作可用。
 
 ## 4. 预设结构
 
@@ -73,3 +83,4 @@ preset forge（order 30）
 - 一个 bundle，一个 patch 文件，插入一行预设。
 - 两个产品为可选依赖：缺任一个，预设仍可挂载，只是对应能力不存在。
 - 无后台进程、无端口监听、无定时任务。
+- 编排工作流默认持久化到 `$DSH_HOME/forge/forge.db`；数据库在首个工作流工具调用时惰性打开，卸载时等待活动执行落盘后关闭。

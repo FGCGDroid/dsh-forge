@@ -29,6 +29,26 @@ try {
 
 `dsh-forge/planner` 生成 REA、Craft 或 Hybrid 阶段计划（Hybrid 含独立的 `review` 阶段，`deliver` 依赖真实存在的 `check` 与 `review`）。`dsh-forge/plan-validator`（也可从 `dsh-forge/planner` 导入）导出 `validatePlan(plan)`，返回 `{ valid, errors, topologicalOrder? }`；错误码覆盖 `DUPLICATE_TASK_ID`、`MISSING_DEPENDENCY`、`SELF_DEPENDENCY`、`CYCLE_DETECTED`、`INVALID_STAGE`、`UNREACHABLE_TASK`（结构错误另有 `INVALID_PLAN` / `INVALID_TASK`）。`planGoal` 与 `submitPlan` 都会在返回/持久化前执行校验；无效计划抛出 `PlanValidationError`（`.errors` 为结构化错误数组），且不会写入任务或计划产物。`dsh-forge/dsh-workflow` 的 `runDshPlan` 使用宿主的 `agents.create`、`followup`、`whenIdle` 和 `dispose`。调用方必须提供角色权限配置、输入筛选、结果采集、验证和授权函数。输入筛选函数接收直接依赖的产物，由可信宿主决定哪些内容可以交给下一阶段。宿主 API 参考 [DSH Agent 文档](https://github.com/deepseek-ai/deepseek-harness/blob/master/packages/core/agent/README.md)。
 
+## ForgeService 与 DSH 工具入口（P0-B）
+
+`dsh-forge/forge-service`（也由 `index.js` 导出）提供 `ForgeService`。插件 `apply()` 为每次插件加载创建一个 `ForgeService` 实例并通过 `dshForge` 服务暴露；旧的 `forge` 契约工具保留，新增 6 个 DSH 工具：
+
+| 工具 | 作用 | 关键语义 |
+|---|---|---|
+| `forge_plan` | `goal + mode + constraints + acceptance` → `planGoal → validatePlan → submitPlan` | 返回 `workflowId / planId / planHash / taskCount / status:planned`；只持久化计划，不执行任务 |
+| `forge_run` | 启动统一 Runtime（`runReadyTasks`） | 只领取属于本计划的 READY 任务；由已注册 Adapter 的 `execute` / `verify` 执行；立即返回 `running`，不阻塞工具调用 |
+| `forge_status` | 按 `workflowId` / `planId` 查询 | 读取同一 SQLite 中的真实任务状态、计数与 `active / cancelRequested`；不据计划存在而谎报完成 |
+| `forge_approve` | 签发 `adapter.execute` 审批 | 绑定 `project + taskId + adapterName + attempt` 与 TTL（默认 5 分钟，最大 24 小时）；不返回令牌；DSH 在 `tools/pre-execute` 上以 `ask` 要求用户确认后才执行 |
+| `forge_cancel` | 请求取消活动执行 | 触发 Runtime 的 AbortSignal；返回 `cancel_requested`、`terminated:false`；最终状态必须查询 `forge_status`，Runtime 当前会把被中止的领租任务置为 `PAUSED` |
+| `forge_report` | 生成编排报告 | 只反映持久化状态与限制说明；不替代独立验证、证据台账校验或产物审计 |
+
+- 插件加载只初始化服务和注册工具，不打开数据库、不自动执行用户任务；数据库在第一次工作流调用时惰性打开。
+- 默认数据库：`$DSH_HOME/forge/forge.db`（可用 `DSH_FORGE_DB` 或 `apply(ctx, { dbPath })` 覆盖；`:memory:` 用于测试）。
+- 工作流元数据以 `workflow.created` 事件追加到现有 `events` 表，计划 JSON 以 artifact 持久化；不需要 schema 迁移。重载后凭 `workflowId` 可重新读取计划与任务状态。
+- 默认授权使用 `createPolicyAuthorizer`，每个 `adapter.execute` 必须有匹配 scope 的审批；也可在实例化 `ForgeService` 时注入受信任宿主的 `authorize` 函数（测试/宿主自担风险）。
+- Adapter 由可信宿主通过 `service.registerAdapter(name, adapter)` 注册（或 `apply` 配置 `adapters` 注入），插件不内置未实现的外部工具适配器。默认 `selectAdapter(task) = task.role`，可通过构造配置覆盖。
+- `shutdown()`：置为关闭状态，向所有活动执行发出取消请求，等待执行 Promise 落盘，再关闭自有数据库连接；关闭后的工具调用返回 `SERVICE_CLOSED`，不会领取新任务。再次加载同一 `dbPath` 可读取旧状态。
+
 ## 边界
 
 - 调度器支持心跳、超时、取消信号、执行次数上限和显式错误分类重试。权限拒绝不会自动重试。外部进程是否停止取决于执行器是否响应信号。尚无进程隔离或模型额度预算。不要注册不可信执行器。

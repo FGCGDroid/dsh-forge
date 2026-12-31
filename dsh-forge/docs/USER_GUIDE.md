@@ -3,11 +3,11 @@
 ## 1. 这是什么
 
 `dsh-forge` 是**合集层**：它不实现逆向分析，也不实现净室复刻，
-而是把两个产品放进同一个会话，并提供一套共享契约（Schema、任务状态机、策略、报告）。
+而是把两个产品放进同一个会话，并提供一套共享契约（Schema、任务状态机、策略、报告）以及统一编排入口（Planner / PlanValidator / DurableStore / Runtime）。
 
 - 逆向分析 → `dsh-rea-workbench`
 - 净室复刻 → `dsh-craft-anything-mode`
-- 本插件 → 合集预设 + `forge` 工具 + Shared Core
+- 本插件 → 合集预设 + 旧 `forge` 契约工具 + 6 个编排工具（`forge_plan / run / status / approve / cancel / report`）+ Shared Core
 
 ## 2. 安装
 
@@ -37,10 +37,26 @@ pnpm add link:<本目录绝对路径>
 { "action": "report", "format": "markdown", "input": { ... } }
 ```
 
+需要把目标落成可执行计划时，使用统一编排工具：
+
+```jsonc
+{ "goal": "分析样本的协议解析路径", "mode": "rea", "acceptance": ["产出带证据与限制的报告"] }
+// 上面传给 forge_plan；返回 workflowId / planId / tasks
+
+// 1) 由 DSH 审批确认后为工作流任务签发 adapter.execute 审批
+{ "workflowId": "..." }   // forge_approve
+// 2) 启动 Runtime（立即返回 running）
+{ "workflowId": "..." }   // forge_run
+// 3) 查询真实状态 / 请求取消 / 生成编排报告
+{ "workflowId": "..." }   // forge_status / forge_cancel / forge_report
+```
+
+执行任务前，宿主需要通过 `dshForge.registerAdapter(name, adapter)` 注册可信 Adapter；未注册时任务会失败，不会假装执行。工作流状态持久化在 `$DSH_HOME/forge/forge.db`。
+
 ## 4. 常见问题
 
-**Q：`forge task` 会不会真的跑任务？**
-不会。它只记录状态迁移并写审计。执行由产品包负责。
+**Q：`forge task` 会不会真的跑任务？`forge_run` 呢？**
+旧 `forge action=task` 只记录状态迁移并写审计；新的 `forge_run` 会启动统一 Runtime，只执行属于该计划的任务，并由通过 `dshForge.registerAdapter()` 注册的可信 Adapter 完成实际工作。
 
 **Q：为什么 `project.init` 总被要求审批？**
 它是写操作且已登记为需审批动作。用 `forge action=policy input.kind=grant` 签发一次性审批，
@@ -53,10 +69,10 @@ pnpm add link:<本目录绝对路径>
 不能。传了会直接报错。规格把这两种格式列为"条件成熟后再增加"。
 
 **Q：适配器能跑吗？**
-都不能。`forge adapter list` 会显示五个 `not-implemented`。登记 ≠ 可用。
+插件不内置 Ghidra/JADX/Frida/Playwright 等外部适配器实现，`forge adapter list` 仍显示五个 `not-implemented`。编排 Runtime 只调用宿主显式注册的 Adapter；登记声明 ≠ 可用。
 
 **Q：它隔离我的样本吗？**
-不。它不是沙箱。真正的隔离要由宿主、操作系统或容器提供。
+不。它不是沙箱；策略只是决策层。真正的隔离要由宿主、操作系统或容器提供（隔离构建适配器另见 `CONTAINER_BUILD.md`）。
 
 ## 5. 命令行
 
@@ -73,4 +89,4 @@ node src/cli/index.mjs adapter list      # 适配器状态
 ## 6. 限制
 
 见 `docs/RELEASE_CHECKLIST.md` §5。最重要三条：
-不是沙箱、适配器全未实现、无持久化。
+不是沙箱；不内置外部适配器（仅执行宿主注册的 Adapter）；旧 `forge` 契约工具使用进程内状态，而编排工作流工具使用 SQLite 持久化。

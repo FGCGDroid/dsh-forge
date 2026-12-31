@@ -28,6 +28,11 @@ export const REGISTRY = Object.freeze({
   'adapter.list': { capabilities: ['READ'], requiresApproval: false },
   'adapter.execute': { capabilities: ['EXECUTE'], requiresApproval: true, note: '执行外部适配器必须逐次批准' },
   'report.build': { capabilities: ['READ'], requiresApproval: false },
+  'workflow.plan': { capabilities: ['WRITE'], requiresApproval: false, note: '持久化计划与任务，不执行外部动作' },
+  'workflow.read': { capabilities: ['READ'], requiresApproval: false },
+  'workflow.run': { capabilities: ['EXECUTE'], requiresApproval: false, note: '启动编排 Runtime；每个 adapter.execute 仍需单独审批' },
+  'workflow.cancel': { capabilities: ['WRITE'], requiresApproval: false },
+  'workflow.approve': { capabilities: ['SYSTEM'], requiresApproval: false, note: '写入限时 adapter 执行审批；DSH 宿主在工具入口另行向用户确认' },
 })
 
 const decision = (value, reasonCode, extra = {}) => ({

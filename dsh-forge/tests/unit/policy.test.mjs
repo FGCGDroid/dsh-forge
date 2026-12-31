@@ -70,7 +70,7 @@ test('grantApproval 拒绝空动作', () => {
 })
 
 test('注册表覆盖工具声明的全部动作（防止漏登记被默认拒绝）', () => {
-  for (const action of ['project.init', 'project.read', 'task.transition', 'task.read', 'evidence.record', 'evidence.read', 'adapter.list', 'adapter.execute', 'report.build']) {
+  for (const action of ['project.init', 'project.read', 'task.transition', 'task.read', 'evidence.record', 'evidence.read', 'adapter.list', 'adapter.execute', 'report.build', 'workflow.plan', 'workflow.read', 'workflow.run', 'workflow.cancel', 'workflow.approve']) {
     assert.ok(REGISTRY[action] !== undefined, `${action} 未登记`)
   }
 })

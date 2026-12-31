@@ -31,6 +31,9 @@ import { createTaskState, isTerminal, recoverable, recordRun, transition } from 
 import { DECISIONS, POLICY_ID, REGISTRY, decide, grantApproval, verifyApproval } from './src/security/policy.js'
 import { PLANNED_ADAPTERS, createRegistry, validateManifest } from './src/adapters/registry.js'
 import { buildReport, checkEvidenceRefs, renderMarkdown, renderReport, SUPPORTED_FORMATS } from './src/reports/report.js'
+import { ForgeService } from './src/orchestration/forge-service.js'
+
+export { ForgeService }
 
 export const name = 'dsh-forge'
 
@@ -40,6 +43,15 @@ export const inject = ['tools']
 export const TOOL_NAME = 'forge'
 
 export const PRESET_ID = 'forge'
+
+export const ORCHESTRATION_TOOL_NAMES = Object.freeze([
+  'forge_plan',
+  'forge_run',
+  'forge_status',
+  'forge_approve',
+  'forge_cancel',
+  'forge_report',
+])
 
 /** 对外声明的依赖（都不在 inject 里：缺了也不该拖挂本插件） */
 export const OPTIONAL_PRODUCTS = Object.freeze(['dsh-rea-workbench', 'dsh-craft-anything-mode'])
@@ -196,6 +208,137 @@ export function toolDefinition(deps = {}) {
   }
 }
 
+/**
+ * DSH tool definitions for the orchestration stack. Every tool delegates to the
+ * same ForgeService instance owned by the plugin load; none creates its own
+ * Runtime or Store.
+ */
+export function orchestrationToolDefinitions(service) {
+  if (!service ||
+      typeof service.plan !== 'function' || typeof service.run !== 'function' ||
+      typeof service.status !== 'function' || typeof service.cancel !== 'function' ||
+      typeof service.approve !== 'function' || typeof service.report !== 'function') {
+    throw new TypeError('A ForgeService instance is required')
+  }
+  const output = () => ({ schema: { type: 'object', additionalProperties: true }, render: text })
+  const call = async (fn) => {
+    try {
+      return await fn()
+    } catch (error) {
+      return { ok: false, error_code: 'FORGE_TOOL_ERROR', error: error instanceof Error ? error.message : String(error) }
+    }
+  }
+  const workflowProperties = {
+    workflowId: { type: 'string', minLength: 1, description: 'forge_plan 返回的 workflowId（与 planId 相同）' },
+    planId: { type: 'string', minLength: 1, description: 'planId 别名；必须与 workflowId 指向同一工作流' },
+  }
+
+  return [
+    {
+      name: 'forge_plan',
+      description:
+        '生成并通过统一 PlanValidator 的计划（REA / Craft / Hybrid DAG），持久化计划、任务与工作流元数据到 Forge DurableStore，返回 workflowId / planId / planHash。'
+        + '只创建计划，不执行任务，不调用外部适配器。',
+      parameters: {
+        type: 'object',
+        properties: {
+          goal: { type: 'string', minLength: 1, description: '要完成的目标' },
+          mode: { type: 'string', enum: ['rea', 'craft', 'hybrid'], description: '计划模式' },
+          constraints: { type: 'array', items: { type: 'string', minLength: 1 }, description: '约束条件列表' },
+          acceptance: { type: 'array', items: { type: 'string', minLength: 1 }, minItems: 1, description: '验收标准列表' },
+          maxTasks: { type: 'integer', minimum: 1, maximum: 100, description: '任务预算上限（默认 20）' },
+          projectId: { type: 'string', minLength: 1, description: '可选：已有项目 id' },
+          projectName: { type: 'string', minLength: 1, description: '可选：新项目名称（与 projectId 互斥）' },
+        },
+        required: ['goal', 'mode', 'acceptance'],
+        additionalProperties: false,
+      },
+      output: output(),
+      async execute(args) {
+        return call(() => service.plan(args ?? {}))
+      },
+    },
+    {
+      name: 'forge_run',
+      description:
+        '启动该工作流的统一 Runtime：只领取属于该计划的 READY 任务，由已注册 Adapter 执行并验证结果。'
+        + '立即返回 workflowId / planId / running；不阻塞等待长任务完成。每个 adapter.execute 仍受策略与审批约束。',
+      parameters: {
+        type: 'object',
+        properties: { ...workflowProperties },
+        additionalProperties: false,
+      },
+      output: output(),
+      async execute(args) {
+        return call(() => service.run(args ?? {}))
+      },
+    },
+    {
+      name: 'forge_status',
+      description: '按 workflowId / planId 查询同一工作流的最新持久化状态、任务计数和任务状态。',
+      parameters: {
+        type: 'object',
+        properties: { ...workflowProperties },
+        additionalProperties: false,
+      },
+      output: output(),
+      async execute(args) {
+        return call(() => service.status(args ?? {}))
+      },
+    },
+    {
+      name: 'forge_approve',
+      description:
+        '为指定工作流（可选指定 taskId）的 adapter.execute 签发限时审批，绑定 project、taskId、adapterName、attempt 与 TTL。'
+        + '不返回审批令牌本身。DSH 宿主会在工具入口向用户请求确认。',
+      parameters: {
+        type: 'object',
+        properties: {
+          ...workflowProperties,
+          taskId: { type: 'string', minLength: 1, description: '可选：只审批指定任务；省略则审批该工作流所有未完成任务' },
+          ttlMs: { type: 'integer', minimum: 1, maximum: 86400000, description: '审批有效期（毫秒），默认 5 分钟' },
+        },
+        additionalProperties: false,
+      },
+      output: output(),
+      async execute(args) {
+        return call(() => service.approve(args ?? {}))
+      },
+    },
+    {
+      name: 'forge_cancel',
+      description:
+        '请求取消该工作流的活动 Runtime 执行（触发 AbortSignal）。立即返回 cancel_requested 与 terminated:false；'
+        + '实际任务是否停止必须通过 forge_status 读取，不伪称已终止。',
+      parameters: {
+        type: 'object',
+        properties: { ...workflowProperties },
+        additionalProperties: false,
+      },
+      output: output(),
+      async execute(args) {
+        return call(() => service.cancel(args ?? {}))
+      },
+    },
+    {
+      name: 'forge_report',
+      description: '生成工作流编排报告（任务状态、计数、限制说明）。不替代独立验证、证据台账校验或产物审计。',
+      parameters: {
+        type: 'object',
+        properties: {
+          ...workflowProperties,
+          format: { type: 'string', enum: ['json', 'markdown'], description: '报告格式，默认 markdown' },
+        },
+        additionalProperties: false,
+      },
+      output: output(),
+      async execute(args) {
+        return call(() => service.report(args ?? {}))
+      },
+    },
+  ]
+}
+
 /** 供其它插件读取的静态能力声明 */
 export function describe() {
   return {
@@ -203,26 +346,78 @@ export function describe() {
     preset: PRESET_ID,
     schema_version: SCHEMA_VERSION,
     optional_products: [...OPTIONAL_PRODUCTS],
-    note: '只做契约与决策；不执行外部适配器；不是沙箱；进程内状态不持久化。',
+    tools: [TOOL_NAME, ...ORCHESTRATION_TOOL_NAMES],
+    note: '契约工具只做契约与决策；编排工具通过 SQLite 持久化并经已注册 Adapter 执行；不执行外部适配器（未注册的执行器不会被调用）；不是沙箱。',
   }
 }
 
-export function apply(ctx) {
-  ctx.provide('dshForge', Object.freeze(describe()))
-  ctx.effect(() => ctx.tools.register(toolDefinition({
-    getProducts: () => {
-      const products = {}
-      for (const id of OPTIONAL_PRODUCTS) {
-        try {
-          if (ctx.get(id.replace(/^@/, '')) !== undefined) products[id] = true
-        } catch {
-          // 取不到就算不可用，不抛错
-        }
+export function apply(ctx, config = {}) {
+  const options = config !== null && typeof config === 'object' ? config : {}
+  const service = new ForgeService({
+    ...(options.dbPath !== undefined ? { dbPath: options.dbPath } : {}),
+    ...(options.store !== undefined ? { store: options.store } : {}),
+    ...(options.authorize !== undefined ? { authorize: options.authorize } : {}),
+    ...(options.selectAdapter !== undefined ? { selectAdapter: options.selectAdapter } : {}),
+    ...(options.concurrency !== undefined ? { concurrency: options.concurrency } : {}),
+    ...(options.timeoutMs !== undefined ? { timeoutMs: options.timeoutMs } : {}),
+    ...(options.maxExecutions !== undefined ? { maxExecutions: options.maxExecutions } : {}),
+    ...(options.maxAttempts !== undefined ? { maxAttempts: options.maxAttempts } : {}),
+    ...(options.shouldRetry !== undefined ? { shouldRetry: options.shouldRetry } : {}),
+    ...(options.adapters !== undefined ? { adapters: options.adapters } : {}),
+  })
+  // Expose the single ForgeService instance itself so hosts can register
+  // adapters / read state directly; attach the legacy describe() fields too.
+  Object.assign(service, describe())
+  ctx.provide('dshForge', service)
+  ctx.effect(() => {
+    const disposers = []
+    const register = (definition) => {
+      const dispose = ctx.tools.register(definition)
+      if (typeof dispose === 'function') disposers.push(dispose)
+    }
+    try {
+      register(toolDefinition({
+        getProducts: () => {
+          const products = {}
+          for (const id of OPTIONAL_PRODUCTS) {
+            try {
+              if (ctx.get(id.replace(/^@/, '')) !== undefined) products[id] = true
+            } catch {
+              // 取不到就算不可用，不抛错
+            }
+          }
+          return products
+        },
+      }))
+      for (const definition of orchestrationToolDefinitions(service)) register(definition)
+      if (typeof ctx.on === 'function') {
+        const dispose = ctx.on('tools/pre-execute', (exec, next) => {
+          if (exec?.name === 'forge_approve') {
+            return Promise.resolve({
+              kind: 'ask',
+              reason: 'Forge approval grants time-limited adapter execution permission. Confirm the workflow, task and adapter scope.',
+            })
+          }
+          return next()
+        })
+        if (typeof dispose === 'function') disposers.push(dispose)
       }
-      return products
-    },
-  })))
-  ctx.logger?.info?.('%s: 就绪（工具 %s；两个产品包可选）', name, TOOL_NAME)
+    } catch (error) {
+      for (const dispose of disposers.reverse()) {
+        try { dispose() } catch { /* best-effort cleanup */ }
+      }
+      Promise.resolve(service.shutdown()).catch(() => {})
+      throw error
+    }
+    return async () => {
+      for (const dispose of disposers.reverse()) {
+        try { dispose() } catch { /* best-effort cleanup */ }
+      }
+      await service.shutdown()
+    }
+  })
+  ctx.logger?.info?.('%s: 就绪（工具 %s 个；编排工作流使用 SQLite + 已注册 Adapter；两个产品包可选）',
+    name, 1 + ORCHESTRATION_TOOL_NAMES.length)
 }
 
 export default { name, inject, apply }
