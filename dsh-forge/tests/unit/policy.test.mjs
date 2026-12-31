@@ -74,3 +74,11 @@ test('注册表覆盖工具声明的全部动作（防止漏登记被默认拒�
     assert.ok(REGISTRY[action] !== undefined, `${action} 未登记`)
   }
 })
+
+test('继承自 Object.prototype 的名称不能作为登记动作', () => {
+  for (const action of ['__proto__', 'constructor', 'toString', 'hasOwnProperty']) {
+    const result = decide({ action })
+    assert.equal(result.decision, 'DENY')
+    assert.equal(result.reason_code, 'ACTION_NOT_REGISTERED')
+  }
+})

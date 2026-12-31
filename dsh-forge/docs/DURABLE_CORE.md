@@ -1,0 +1,38 @@
+# 持久化与调度原型
+
+本模块是供调用方显式接入的本地核心。现有 DSH 预设和 `forge` 工具的行为保持不变。它尚未验证真实 DSH Agent 的创建、取消或恢复。
+
+## 接口
+
+`dsh-forge/durable-store` 导出 `ForgeStore`，使用 Node.js 内置 SQLite（需要 Node.js 22.13 或更新版本）。调用方负责选择受控数据库路径并在结束时关闭连接。
+
+```js
+import { ForgeStore } from 'dsh-forge/durable-store'
+
+const store = new ForgeStore('forge.db')
+try {
+  const project = store.createProject('示例')
+  store.addTasks(project, [
+    { id: 'study', title: '研究' },
+    { id: 'build', title: '实现', dependencies: ['study'] },
+  ])
+  const checkpoint = store.checkpoint(project)
+  console.log(store.loadCheckpoint(project, checkpoint.id))
+} finally {
+  store.close()
+}
+```
+
+任务 ID 在数据库内全局唯一。依赖批次会验证环路和项目范围。领取任务时生成租约，只有有效租约才能完成任务。进程中断后调用 `recoverExpired(project)` 将过期任务重新置为待执行。检查点保存状态快照，尚不支持回滚数据库。
+
+`dsh-forge/runtime` 导出 `AdapterRegistry`、`runReadyTasks` 和 `createPolicyAuthorizer`。调用方注册可信的 `execute` 和 `verify` 函数，提供 `selectAdapter` 和 `authorize`。授权缺失或不通过时不会执行。`createPolicyAuthorizer` 可从调用方提供的可信审批存储查找审批，审批范围绑定项目、任务、适配器和尝试次数。
+
+## 边界
+
+- 此原型没有进程隔离、强制超时、取消、预算或自动重试。不要注册不可信执行器。
+- 策略回调和审批存储必须由可信宿主控制。此处的审批摘要本身不提供身份认证或一次性消费。
+- 产物以内容哈希存入 SQLite，登记和任务完成分别提交。崩溃可能留下未关联产物。
+- 数据库中的任务状态尚未统一到 `src/core/task.js` 的十态模型。后续接入宿主前需要迁移与兼容测试。
+- 净室文件与进程隔离、REA/Craft 引擎迁移以及真实 DSH 联调仍待完成。
+
+运行 `npm test` 验证持久化、依赖、租约恢复、审批绑定与策略拒绝。运行 `npm run check` 执行完整的本地静态检查和测试。

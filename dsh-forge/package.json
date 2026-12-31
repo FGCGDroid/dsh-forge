@@ -27,7 +27,9 @@
     "./errors": "./src/errors.js",
     "./cli": "./src/cli/index.mjs",
     "./schemas/*": "./schemas/*",
-    "./package.json": "./package.json"
+    "./package.json": "./package.json",
+    "./durable-store": "./src/core/durable-store.js",
+    "./runtime": "./src/orchestration/runtime.js"
   },
   "files": [
     "LICENSE",
@@ -47,16 +49,16 @@
     "fetch-vendors": "node scripts/fetch-vendors.mjs",
     "validate:patch": "node scripts/validate-patch.mjs",
     "doctor": "node src/cli/index.mjs doctor",
-    "test": "node --test --test-isolation=none tests/unit/schema.test.mjs tests/unit/task.test.mjs tests/unit/policy.test.mjs tests/unit/adapters.test.mjs tests/unit/report.test.mjs tests/unit/logging.test.mjs tests/unit/errors.test.mjs tests/security/sec.test.mjs tests/integration/tool.test.mjs tests/integration/cli.test.mjs tests/integration/fixtures.test.mjs tests/integration/apply.test.mjs tests/unit/cli-entry.test.mjs",
-    "test:unit": "node --test --test-isolation=none tests/unit/schema.test.mjs tests/unit/task.test.mjs tests/unit/policy.test.mjs tests/unit/adapters.test.mjs tests/unit/report.test.mjs tests/unit/logging.test.mjs tests/unit/errors.test.mjs tests/unit/cli-entry.test.mjs",
+    "test": "node --test --test-isolation=none tests/unit/schema.test.mjs tests/unit/task.test.mjs tests/unit/policy.test.mjs tests/unit/adapters.test.mjs tests/unit/report.test.mjs tests/unit/logging.test.mjs tests/unit/errors.test.mjs tests/security/sec.test.mjs tests/integration/tool.test.mjs tests/integration/cli.test.mjs tests/integration/fixtures.test.mjs tests/integration/apply.test.mjs tests/unit/cli-entry.test.mjs tests/unit/durable-core.test.mjs",
+    "test:unit": "node --test --test-isolation=none tests/unit/schema.test.mjs tests/unit/task.test.mjs tests/unit/policy.test.mjs tests/unit/adapters.test.mjs tests/unit/report.test.mjs tests/unit/logging.test.mjs tests/unit/errors.test.mjs tests/unit/cli-entry.test.mjs tests/unit/durable-core.test.mjs",
     "test:security": "node --test --test-isolation=none tests/security/sec.test.mjs",
     "test:integration": "node --test --test-isolation=none tests/integration/tool.test.mjs tests/integration/cli.test.mjs tests/integration/fixtures.test.mjs tests/integration/apply.test.mjs",
     "check": "npm run validate:patch && npm run check:skills && npm run doctor && npm test",
     "check:skills": "node scripts/check-skill-dirs.mjs"
   },
   "peerDependencies": {
-    "dsh-rea-workbench": "^1.4.0",
-    "dsh-craft-anything-mode": "^0.11.0"
+    "dsh-craft-anything-mode": "^0.11.0",
+    "dsh-rea-workbench": "^1.4.0"
   },
   "peerDependenciesMeta": {
     "dsh-rea-workbench": {
@@ -67,7 +69,7 @@
     }
   },
   "engines": {
-    "node": ">=22"
+    "node": ">=22.13.0"
   },
   "keywords": [
     "dsh",
@@ -82,5 +84,8 @@
     "bundle": {
       "patch": "./cordis.patch.yml"
     }
+  },
+  "devDependencies": {
+    "js-yaml": "^4.3.3"
   }
 }

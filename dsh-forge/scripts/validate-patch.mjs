@@ -1,7 +1,7 @@
 /**
  * 校验 cordis.patch.yml 能被解析，并检查预设结构。
  *
- * YAML 解析器来自 DSH profile 里的 js-yaml（本插件不额外引依赖）。
+ * 优先使用开发依赖 js-yaml，也支持 DSH profile 中的安装。
  * 解析不到就**如实报错**，不做"看起来通过"的兜底。
  *
  * 用法：node scripts/validate-patch.mjs
@@ -25,8 +25,10 @@ function jsTag(yaml) {
 
 function loadYaml() {
   const candidates = [
+    import.meta.url,
+    process.env.DSH_PROFILE_PACKAGE,
     'C:/Users/86186/.dsh/profiles/desktop/package.json',
-  ]
+  ].filter(Boolean)
   for (const base of candidates) {
     try {
       const require = createRequire(base)
