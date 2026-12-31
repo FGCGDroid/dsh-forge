@@ -1,5 +1,57 @@
 # 发布说明
 
+## v1.1.0 — 2026-12-31
+
+**按《DSH Forge 架构修复与执行闭环重构方案》完成 P0-A 与 P0-B，并用真实 DSH 0.4.0-rc.1 / rc.2 验证宿主入口。**
+
+### P0-A：计划校验与 Hybrid DAG
+
+- 新增 `dsh-forge/plan-validator`（也可从 `dsh-forge/planner` 导入）：`validatePlan(plan)` 返回 `{ valid, errors, topologicalOrder? }`。
+- 覆盖 `DUPLICATE_TASK_ID`、`MISSING_DEPENDENCY`、`SELF_DEPENDENCY`、`CYCLE_DETECTED`、`INVALID_STAGE`、`UNREACHABLE_TASK`；结构性输入错误另有 `INVALID_PLAN` / `INVALID_TASK`。
+- `planGoal()` 与 `submitPlan()` 在返回/持久化前强制校验；无效计划抛 `PlanValidationError`（携带 `.errors`），不写入任务或计划产物。
+- 确认并固定现有 Hybrid 语义：包含独立 `review` 阶段（角色 `reviewer`），`deliver` 依赖真实存在的 `check` 与 `review`；REA、Craft、Hybrid 三模式均有 `Planner → validatePlan → submitPlan` 集成测试，以及 deliver 前置任务成功后才会被 Runtime 领取的顺序测试。
+
+### P0-B：DSH 宿主入口接入统一 Runtime
+
+- 新增插件级 `ForgeService` 单例（`dsh-forge/forge-service`，也由 `index.js` 导出），统一持有 `ForgeStore`、`AdapterRegistry`、Runtime 配置、审批和工作流生命周期；插件加载不打开数据库、不自动执行任务。
+- 新增 6 个 DSH 工具（旧 `forge` 契约工具保持兼容）：
+  - `forge_plan`：`goal + mode + constraints + acceptance` → `planGoal → validatePlan → submitPlan`；返回 `workflowId / planId / planHash / taskCount / status:planned`。
+  - `forge_run`：启动 `runReadyTasks`，由宿主注册的 Adapter 执行并验证；立即返回 `running`，不阻塞等待长任务。
+  - `forge_status`：按 `workflowId` / `planId` 查询同一 SQLite 的真实任务状态、计数、active / cancelRequested。
+  - `forge_approve`：签发绑定 `project + taskId + adapterName + attempt` 与 TTL 的 `adapter.execute` 审批（不返回令牌）；DSH `tools/pre-execute` 上以 `ask` 要求宿主用户确认后才执行。
+  - `forge_cancel`：向活动 Runtime 发出 AbortSignal，返回 `cancel_requested` 且 `terminated:false`；不伪称已终止，实际状态由 `forge_status` 读取。
+  - `forge_report`：输出工作流编排报告（任务状态、计数与限制），不替代独立验证、证据台账校验或产物审计。
+- 工作流元数据通过现有 `events` 表的 `workflow.created` 事件追加，计划 JSON 作为 artifact 持久化；无 schema 迁移。默认数据库 `$DSH_HOME/forge/forge.db`（可用 `DSH_FORGE_DB` 或 `apply(ctx, { dbPath })` 覆盖），首次工作流调用时才打开。
+- `shutdown()` 停止领取新任务、向活动执行发取消请求、等待 Promise 落盘后关闭自有数据库；重载同一数据库后可读取旧工作流状态，关闭后的调用返回 `SERVICE_CLOSED`。
+- 预设人设与文档已补充编排工具用法、权限边界与剩余限制。
+
+### 真实宿主验证
+
+- 通过真实 DSH 0.4.0-rc.1 的 `cordis` / `dsh-tools` / `dsh-scope`：插件注册 7 个工具（旧 `forge` + 6 个编排工具），`tools/pre-execute` 的 `forge_approve` 审批 ask 到达宿主审批桩，经真实 ToolsService 完成 `forge_plan → forge_approve → forge_run → forge_status → forge_report → forge_cancel`；Adapter 按拓扑顺序执行并验证，最终状态 `completed`。
+- 使用仓库固定依赖 `0.4.0-rc.2` 的 `tests/real-dsh/smoke.mjs` 与 `tests/real-dsh/plugin-smoke.mjs` 均通过。
+- 在真实 DSH GUI 当前会话中通过插件页“停用 → 启用”热重载后，实调 `forge_plan`、`forge_status`、`forge_report`、`forge_cancel`，并核对默认 Forge SQLite 中项目、5 个任务、工作流事件与计划 artifact。
+
+### 验证
+
+- `npm.cmd run check`：**358/358** 通过（含 P0-A 11 项、P0-B 新增编排/入口测试）。
+- 真实 DSH `tests/real-dsh/smoke.mjs`、`tests/real-dsh/plugin-smoke.mjs`：通过。
+
+### 仍未完成（P1/P2 后续阶段，不包含在本版本）
+
+- P1-A：完整失败传播、`BLOCKED` / `NEEDS_REPLAN`、工作流终态判定；当前失败后下游可能停在 READY/PENDING。
+- P1-B：Adapter 取消确认、租约 fencing、幂等重试；当前 `forge_cancel` 只发 AbortSignal，Runtime 会把活动中止任务置为 `PAUSED`。
+- P1-C 证据驱动闭环、P2-A 恢复加固、P2-B 安全/容器加固。
+- 插件不内置外部适配器（Ghidra/JADX/Frida/Playwright 等仍为 not-implemented 声明）；真实执行需宿主先通过 `dshForge.registerAdapter()` 注册可信 Adapter。审批保存在进程内，重载后需重新审批。
+
+### 升级说明
+
+- 从 1.0.3 升级：安装本包并重新加载插件即可；DSH 0.4.0-rc.1 上已验证通过插件页停用/启用热重载（无需重启），其他版本或缓存未刷新时请完整重启 DSH。
+- 旧 `forge` 工具的动作、参数与输出保持兼容；新工具为增量注册。数据库文件为新路径，不复用旧进程内任务状态。
+
+### 制品
+
+- 见 Release 附件 `dsh-forge-1.1.0.tgz` 与 `dsh-forge-1.1.0.tgz.sha256`（下载后可用 `Get-FileHash -Algorithm SHA256` 或 `sha256sum -c` 校验）。
+
 ## v1.0.3 — 2026-12-10
 
 **修掉 CLI 经 junction 调用时静默不执行的问题。**

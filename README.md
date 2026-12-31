@@ -11,11 +11,11 @@
 <br />
 
 ![mode](https://img.shields.io/badge/mode-forge-0ea5e9?style=flat-square)
-![version](https://img.shields.io/badge/version-1.0.3-0ea5e9?style=flat-square)
+![version](https://img.shields.io/badge/version-1.1.0-0ea5e9?style=flat-square)
 ![license](https://img.shields.io/badge/license-MIT-22c55e?style=flat-square)
 ![node](https://img.shields.io/badge/node-%E2%89%A522-339933?style=flat-square)
 ![deps](https://img.shields.io/badge/runtime%20deps-0-64748b?style=flat-square)
-![tests](https://img.shields.io/badge/tests-99%20passing-22c55e?style=flat-square)
+![tests](https://img.shields.io/badge/tests-358%20passing-22c55e?style=flat-square)
 
 
 </div>
@@ -163,7 +163,8 @@ flowchart TB
     style AD fill:#3f1d1d,color:#fee2e2
 ```
 
-**没有任何一条路径会启动子进程或发起网络请求。**
+旧契约工具路径不启动子进程或发起网络请求；v1.1 起的编排 Runtime 只调用宿主显式注册的 Adapter，
+插件不内置 Ghidra / JADX / Frida / Playwright 等执行器。
 
 ## 05 · 30 秒跑起来
 
@@ -172,7 +173,7 @@ git clone https://github.com/FGCGDroid/dsh-forge.git
 cd dsh-forge/dsh-forge
 
 node examples/run-demo.mjs   # 不装 DSH 也能跑：非法证据被拒 → 跳步被拒 → DENY → 审批失效 → 报告
-npm run check                # 结构 + 技能目录预检 + 环境 + 90 项测试
+npm run check                # 结构 + 技能目录预检 + 环境 + 358 项测试
 
 # 重新生成上面那张演示图（两步：抓真实输出 → 渲染 SVG）
 node examples/run-demo.mjs > ../docs/demo/run-demo.log
@@ -191,8 +192,8 @@ pnpm add link:<本目录绝对路径>
 或者直接用发布包：
 
 ```bash
-# 从 Releases 下载 dsh-forge-1.0.0.tgz 后
-pnpm add file:C:/path/to/dsh-forge-1.0.0.tgz
+# 从 Releases 下载 dsh-forge-1.1.0.tgz 后
+pnpm add file:C:/path/to/dsh-forge-1.1.0.tgz
 ```
 
 包的 SHA-256 与内容清单见 [发布说明](docs/RELEASE_NOTES.md)。
@@ -202,10 +203,11 @@ pnpm add file:C:/path/to/dsh-forge-1.0.0.tgz
 | 层 | 有 | 没有（明确不宣称） |
 |---|:--|---|
 | 契约 | ✅ 6 类实体 · 8 份 JSON Schema · 版本兼容判定 | — |
-| 状态机 | ✅ 10 态 · 严格迁移表 · 终态不可迁 · 恢复规则 | ❌ 自动编排（无工作流） |
+| 状态机 | ✅ 10 态 · 严格迁移表 · 终态不可迁 · 恢复规则 | ❌ 完整失败传播 / 重规划（P1-A 后续） |
+| 编排 | ✅ PlanValidator · DurableStore · Runtime · ForgeService · 6 个 DSH 编排工具 | ❌ 取消确认/fencing、跨重启恢复、重试与证据闭环加固（P1/P2 后续） |
 | 安全 | ✅ 默认拒绝 · 审批绑定 · 路径边界 · 配额 · 超时 · 注入识别 · 脱敏 · 审计 | ❌ **沙箱**（靠 OS/容器） |
 | 报告 | ✅ JSON / Markdown · 十一项内容 · 证据引用校验 | ❌ HTML / SARIF |
-| 适配器 | ✅ 清单校验 · 生命周期状态机 · 5 个能力声明 | ❌ 执行层（全部 `not-implemented`） |
+| 适配器 | ✅ 清单校验 · 生命周期状态机 · 5 个能力声明 | ❌ 内置外部实现（执行层只调用宿主显式注册的 Adapter） |
 | CLI | ✅ `doctor` `schema` `policy check` `adapter list` | ❌ `rea` / `craft` 子命令（属产品，明确失败） |
 
 ## 07 · 它挡不住什么
@@ -217,8 +219,8 @@ pnpm add file:C:/path/to/dsh-forge-1.0.0.tgz
 | 1 | 不是沙箱：没有容器、低权限账户、cgroup | 宿主 / OS / 容器 |
 | 2 | 不拦模型：绕开 `forge` 直接用 fs/shell 工具 | 宿主的工具策略 |
 | 3 | 不解析二进制：解析器内存安全不在本仓库 | 产品包 + 隔离环境 |
-| 4 | 适配器全未实现：登记 ≠ 可用 | 未来工作（WP5） |
-| 5 | 无持久化：任务状态随进程消失 | 产品包落盘 |
+| 4 | 不内置外部适配器：登记 ≠ 可用；只执行宿主注册的可信 Adapter | 宿主注册 Adapter / 后续阶段 |
+| 5 | 恢复语义未完成：重启后能读持久化状态，但租约恢复、失败传播、重规划还未完成 | P1/P2 后续阶段 |
 
 `docs/SECURITY_POLICY.md` 与 `docs/THREAT_MODEL.md` 逐条写了"谁负责挡"。
 
@@ -226,10 +228,10 @@ pnpm add file:C:/path/to/dsh-forge-1.0.0.tgz
 
 | 项 | 状态 |
 |---|---|
-| 测试 | ✅ 90 项（单元 7 · 安全 SEC-001~010 · 集成 3） |
+| 测试 | ✅ 358 项（含 P0-A PlanValidator、P0-B ForgeService/DSH 编排入口） |
 | 结构校验 | ✅ 预设 16 行 · 三个 `!!js` 表达式零抛错 |
 | 平台 | ✅ Windows 11 x64 实测 · ⬜ Ubuntu / macOS 未验证 |
-| 与真实会话联调 | ⬜ 待重启验证（插件已装入 profile） |
+| 与真实会话联调 | ✅ DSH 0.4.0-rc.1 真实宿主级插件冒烟（本地测试 Adapter + 宿主审批桩）；真实 GUI 已实调 forge_plan/status/report/cancel；真实模型/外部分析适配器未验证 |
 | 演示素材 | ✅ `docs/demo/demo.svg`（真实 stdout 逐行回放，可复现） |
 
 ## 09 · 文档
