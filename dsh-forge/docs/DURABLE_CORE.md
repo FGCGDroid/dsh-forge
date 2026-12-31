@@ -1,6 +1,6 @@
 # 持久化与调度原型
 
-本模块是供调用方显式接入的本地核心。现有 DSH 预设和 `forge` 工具的行为保持不变。它尚未验证真实 DSH Agent 的创建、取消或恢复。
+本模块是供调用方显式接入的本地核心。现有 DSH 预设和 `forge` 工具的行为保持不变。兼容性测试使用真实 DSH Agent 0.4.0-rc.2 和本地模拟模型响应，尚未验证外部模型服务。
 
 ## 接口
 
@@ -27,12 +27,16 @@ try {
 
 `dsh-forge/runtime` 导出 `AdapterRegistry`、`runReadyTasks` 和 `createPolicyAuthorizer`。调用方注册可信的 `execute` 和 `verify` 函数，提供 `selectAdapter` 和 `authorize`。授权缺失或不通过时不会执行。`createPolicyAuthorizer` 可从调用方提供的可信审批存储查找审批，审批范围绑定项目、任务、适配器和尝试次数。
 
+`dsh-forge/planner` 生成 REA、Craft 或 Hybrid 阶段计划。`dsh-forge/dsh-workflow` 的 `runDshPlan` 使用宿主的 `agents.create`、`followup`、`whenIdle` 和 `dispose`。调用方必须提供角色权限配置、结果采集、验证和授权函数。宿主 API 参考 [DSH Agent 文档](https://github.com/deepseek-ai/deepseek-harness/blob/master/packages/core/agent/README.md)。
+
 ## 边界
 
-- 此原型没有进程隔离、强制超时、取消、预算或自动重试。不要注册不可信执行器。
+- 调度器支持超时和取消信号。外部进程是否停止取决于执行器是否响应信号。尚无进程隔离、模型额度预算或自动重试。不要注册不可信执行器。
 - 策略回调和审批存储必须由可信宿主控制。此处的审批摘要本身不提供身份认证或一次性消费。
 - 产物以内容哈希存入 SQLite，登记和任务完成分别提交。崩溃可能留下未关联产物。
-- 数据库中的任务状态尚未统一到 `src/core/task.js` 的十态模型。后续接入宿主前需要迁移与兼容测试。
-- 净室文件与进程隔离、REA/Craft 引擎迁移以及真实 DSH 联调仍待完成。
+- 数据库保留 `src/core/task.js` 的状态迁移历史。暂停和取消会撤销租约，宿主仍需停止实际执行体。
+- 文件访问经过应用层检查。操作系统级进程与文件隔离、REA 外部分析服务及真实模型端到端验证仍待完成。
 
 运行 `npm test` 验证持久化、依赖、租约恢复、审批绑定与策略拒绝。运行 `npm run check` 执行完整的本地静态检查和测试。
+
+真实 DSH 生命周期测试可通过 `npm ci --ignore-scripts --prefix tests/real-dsh` 和 `node tests/real-dsh/smoke.mjs` 运行。测试固定依赖版本，无需模型凭据。

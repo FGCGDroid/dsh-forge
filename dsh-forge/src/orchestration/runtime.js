@@ -27,31 +27,54 @@ export class AdapterRegistry {
 }
 
 /** Run ready tasks until none remain. Adapter selection is supplied by the caller. */
-export async function runReadyTasks({ store, project, registry, selectAdapter, authorize, concurrency = 2 }) {
+export async function runReadyTasks({ store, project, registry, selectAdapter, authorize, concurrency = 2,
+  timeoutMs = 55000, signal, taskIds }) {
   if (!Number.isInteger(concurrency) || concurrency < 1 || concurrency > 32) throw new Error('Invalid concurrency')
+  if (!Number.isSafeInteger(timeoutMs) || timeoutMs < 1 || timeoutMs > 3600000) throw new Error('Invalid timeout')
   if (typeof authorize !== 'function') throw new Error('An authorization function is required')
   const results = []
   async function worker() {
     for (;;) {
-      const task = store.claim(project)
+      if (signal?.aborted) return
+      const task = store.claim(project, timeoutMs + 5000, taskIds)
       if (!task) return
+      const controller = new AbortController()
+      const forwardAbort = () => controller.abort(new Error('Run cancelled'))
+      signal?.addEventListener('abort', forwardAbort, { once: true })
+      if (signal?.aborted) forwardAbort()
+      const timer = setTimeout(() => controller.abort(new Error('Execution timed out')), timeoutMs)
       try {
         const adapterName = selectAdapter(task)
         const adapter = registry.get(adapterName)
         if (await authorize({ project, task, adapterName }) !== true) throw new Error('Execution denied')
-        const output = await adapter.execute(task)
-        if (await adapter.verify(output, task) !== true) throw new Error('Artifact verification failed')
+        if (controller.signal.aborted) throw controller.signal.reason
+        const aborted = new Promise((_, reject) => controller.signal.addEventListener('abort', () => reject(controller.signal.reason), { once: true }))
+        const execute = async () => {
+          const output = await adapter.execute(task, { signal: controller.signal })
+          if (await adapter.verify(output, task) !== true) throw new Error('Artifact verification failed')
+          return output
+        }
+        const output = await Promise.race([execute(), aborted])
+        if (controller.signal.aborted) throw controller.signal.reason
         const hash = store.putArtifact(project, JSON.stringify(output), 'application/json')
         store.finish(project, task.id, task.token, true, hash)
         results.push({ id: task.id, state: 'succeeded', hash })
       } catch (error) {
         // A lost lease must never be reported as a successful transition.
         try {
-          store.finish(project, task.id, task.token, false)
-          results.push({ id: task.id, state: 'failed', error: String(error.message ?? error) })
+          if (signal?.aborted) {
+            store.pause(project, task.id, task.token)
+            results.push({ id: task.id, state: 'paused' })
+          } else {
+            store.finish(project, task.id, task.token, false)
+            results.push({ id: task.id, state: 'failed', error: String(error.message ?? error) })
+          }
         } catch (transitionError) {
           results.push({ id: task.id, state: 'uncommitted', error: String(transitionError.message ?? transitionError) })
         }
+      } finally {
+        clearTimeout(timer)
+        signal?.removeEventListener('abort', forwardAbort)
       }
     }
   }

@@ -13,13 +13,13 @@ export class AnalysisProviders {
   describe() {
     return [...this.#providers.values()].map(p => ({ id: p.id, capabilities: [...p.capabilities] }))
   }
-  async analyze(id, capability, input, authorize) {
+  async analyze(id, capability, input, authorize, options = {}) {
     const provider = this.#providers.get(id)
     if (!provider || !provider.capabilities.includes(capability)) throw new Error('Unsupported analysis capability')
     if (typeof authorize !== 'function' || await authorize({ id, capability, input }) !== true) {
       throw new Error('Analysis authorization required')
     }
-    return provider.analyze(capability, input)
+    return provider.analyze(capability, input, options)
   }
 }
 

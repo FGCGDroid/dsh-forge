@@ -23,3 +23,5 @@ jobs:
       - run: npm ci --ignore-scripts --legacy-peer-deps
       - run: npm run check
       - run: node scripts/secret-scan.mjs
+      - run: npm ci --ignore-scripts --prefix tests/real-dsh
+      - run: node tests/real-dsh/smoke.mjs

@@ -123,12 +123,17 @@ export class ForgeStore {
   }
 
   /** Claim one ready task. An expired lease must be explicitly recovered. */
-  claim(project, leaseMs = 60000) {
+  claim(project, leaseMs = 60000, taskIds) {
     if (!Number.isSafeInteger(leaseMs) || leaseMs <= 0 || leaseMs > 86400000) throw new Error('Invalid lease duration')
+    if (taskIds !== undefined && (!Array.isArray(taskIds) || taskIds.length > 1000 || taskIds.some(id => typeof id !== 'string'))) {
+      throw new Error('Invalid task selection')
+    }
+    if (taskIds?.length === 0) return null
     return this.transaction(() => {
       const task = this.db.prepare(`SELECT t.* FROM tasks t WHERE t.project_id=? AND t.state='pending'
+        ${taskIds ? 'AND t.id IN (' + taskIds.map(() => '?').join(',') + ')' : ''}
         AND NOT EXISTS (SELECT 1 FROM dependencies d JOIN tasks p ON p.id=d.dependency_id
-          WHERE d.task_id=t.id AND p.state!='succeeded') ORDER BY t.rowid LIMIT 1`).get(project)
+          WHERE d.task_id=t.id AND p.state!='succeeded') ORDER BY t.rowid LIMIT 1`).get(project, ...(taskIds ?? []))
       if (!task) return null
       const token = randomUUID(), runId = randomUUID(), until = Date.now() + leaseMs
       const state = move(JSON.parse(task.task_state), 'RUNNING', { runId })
