@@ -3,7 +3,7 @@ import assert from 'node:assert/strict'
 import { mkdtemp, writeFile, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { triageFile, compareTriage, AnalysisProviders, recordTriage } from '../../src/engines/rea/index.js'
+import { triageFile, compareTriage, AnalysisProviders, recordTriage, inspectLicenses, inspectHar } from '../../src/engines/rea/index.js'
 import { ForgeStore } from '../../src/core/durable-store.js'
 import { EvidenceLedger } from '../../src/evidence/ledger.js'
 
@@ -124,4 +124,23 @@ test('Mach-O load commands and universal slices are inspected with bounds', asyn
     assert.equal(slice.imports[0], 'libtest.dylib')
     assert.equal(slice.symbols[0].name, 'alpha')
   } finally { await rm(dir, { recursive: true, force: true }) }
+})
+
+test('offline inventories retain declarations and redact HAR payload data', () => {
+  const licenses = inspectLicenses(JSON.stringify({ packages: {
+    '': { name: 'root', version: '1', license: 'MIT' },
+    'node_modules/example': { version: '2' },
+  } }))
+  assert.equal(licenses.entries.length, 2)
+  assert.equal(licenses.unknownLicenses, 1)
+  const result = inspectHar(JSON.stringify({ log: { entries: [{
+    request: { method: 'GET', url: 'https://user:secret@example.org/private/token?key=secret', headers: [{ value: 'secret' }] },
+    response: { status: 200, content: { mimeType: 'application/json; charset=utf-8', text: 'secret' } },
+  }] } }))
+  assert.equal(result.groups[0].origin, 'https://example.org')
+  assert.equal(result.groups[0].contentType, 'application/json')
+  assert.ok(!JSON.stringify(result).includes('secret'))
+  assert.ok(!JSON.stringify(result).includes('private'))
+  assert.throws(() => inspectHar('{}'), /entries/)
+  assert.throws(() => inspectLicenses(' '.repeat(16 * 1024 * 1024 + 1)), /16 MiB/)
 })
