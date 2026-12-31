@@ -21,7 +21,7 @@ DSH 测试使用固定版本的真实 Agent 和本地模拟模型响应，无需
 |---|---|
 | `dsh-forge/durable-store` | SQLite 任务、租约、产物、事件和检查点 |
 | `dsh-forge/evidence-ledger` | 证据记录、检索、关系遍历和独立验证引用 |
-| `dsh-forge/planner`、`dsh-forge/dsh-workflow` | REA、Craft、Hybrid 计划及受控 DSH 调度 |
+| `dsh-forge/planner`、`dsh-forge/plan-validator`、`dsh-forge/dsh-workflow` | REA、Craft、Hybrid 计划、统一 DAG 校验（持久化前强制）及受控 DSH 调度 |
 | `dsh-forge/rea` | 本地文件初筛、结构元数据及版本比较 |
 | `dsh-forge/craft-prepare`、`dsh-forge/build-contract` | 规格检查和证据交接 |
 | `dsh-forge/dsh-rea` | 经授权调用宿主已注册的 REA 工具 |

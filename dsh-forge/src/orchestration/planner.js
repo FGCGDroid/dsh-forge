@@ -1,4 +1,7 @@
 import { randomUUID } from 'node:crypto'
+import { validatePlan, PlanValidationError } from './plan-validator.js'
+
+export { validatePlan, PlanValidationError, PLAN_ERROR_CODES, PLAN_STAGES } from './plan-validator.js'
 
 const FLOWS = Object.freeze({
   rea: [['triage', 'research'], ['map', 'reverse-analyst'], ['dig', 'reverse-analyst'],
@@ -28,11 +31,16 @@ export function planGoal({ goal, mode, constraints = [], acceptance, maxTasks = 
       : stage === 'deliver' && mode !== 'rea' ? [id + ':check', id + ':review']
       : index ? [id + ':' + flow[index - 1][0]] : [],
   }))
-  return { schema_version: '1.0', id, goal, mode, constraints, acceptance, tasks }
+  const plan = { schema_version: '1.0', id, goal, mode, constraints, acceptance, tasks }
+  const validation = validatePlan(plan)
+  if (!validation.valid) throw new PlanValidationError(validation.errors, plan)
+  return plan
 }
 
-/** Persist the plan as an artifact and register its tasks. */
+/** Validate, then persist the plan as an artifact and register its tasks. */
 export function submitPlan(store, project, plan) {
+  const validation = validatePlan(plan)
+  if (!validation.valid) throw new PlanValidationError(validation.errors, plan)
   const hash = store.putArtifact(project, JSON.stringify(plan), 'application/json')
   store.addTasks(project, plan.tasks)
   return { planHash: hash, taskCount: plan.tasks.length }
