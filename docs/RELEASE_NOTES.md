@@ -1,5 +1,51 @@
 # 发布说明
 
+## v1.2.0 — 2026-12-31
+
+**工作流默认改由 DSH 原生托管子智能体执行，不再要求先注册外部 Adapter 或启动外部应用。**
+
+### 主要变更
+
+- 新增 `dsh-forge/dsh-native`（`src/orchestration/dsh-native.js`）：
+  - 通过 DSH `ctx.subagents.startActivation` 在当前调用 `forge_run` 的 Agent 下启动托管子智能体；
+  - 子智能体沿用当前 DSH 预设、可用工具与父模型路由；
+  - 任务提示包含 `stage / role / constraints / acceptance`，并带入直接依赖的成功结果（总预算有界，超长截断）；
+  - 只有 `stopReason=completed` 且返回非空文本才判定成功，输出统一截断到 512 KiB；
+  - 取消时调用托管激活的 `dispose()`，失败/中止均写入 Runtime 的真实任务状态。
+- `apply()` 在宿主提供 `ctx.subagents` 时自动注册 `dsh-native`；`forge_run` 传入当前 DSH Agent 作为父 Agent。
+  - 默认选择顺序：宿主按 `role` 注册的外部 Adapter 优先 → `dsh-native` → 报告未注册 Adapter。
+  - 没有父 Agent 调用原生执行时返回 `DSH_AGENT_REQUIRED`，不启动任务。
+  - 可用 `apply(ctx, { native: false })` 禁用原生执行；`nativeProvider` / `native.providerName` 可指定 provider（默认 `spawn`）。
+- Runtime 向 Adapter 提供补全后的任务对象（`stage`、`role`、计划标题、依赖），并传入工作流上下文与依赖结果读取器；外部 Adapter 保持兼容。
+- DSH 无 `subagents` 服务时保留外部 Adapter 路径，不会假装任务已执行；审批仍由 `forge_approve` 经 DSH 宿主用户确认，执行仍需绑定 `project / taskId / adapterName / attempt` 的限时审批。
+- 同步更新根 README、架构、持久化核心、用户指南、预设人设、发布门禁与验收记录。
+
+### 兼容性与验证
+
+- `npm.cmd run check`：**364/364** 通过（新增 DSH 原生执行器单元测试与 ForgeService 原生调度集成测试）。
+- 真实 DSH 0.4.0-rc.2 固定依赖：`tests/real-dsh/smoke.mjs`、`tests/real-dsh/plugin-smoke.mjs` 通过。
+- 安装中的真实 DSH 0.4.1-alpha.1：使用其真实 `SubagentRuntime`、`spawn` provider 与 AgentLoop（测试模型响应）跑通 REA 工作流，**5/5 任务由 DSH 托管子智能体完成**，未注册任何外部 Adapter。
+- 当前 DSH 插件页已热重载，v1.2.0 组件运行中；真实 GUI 的 `forge_run` 仍需用户确认审批卡后执行。
+- `scripts/secret-scan.mjs`：通过。
+
+### 仍未完成（P1/P2 后续阶段，不包含在本版本）
+
+- P1-A：完整失败传播、`BLOCKED` / `NEEDS_REPLAN`、工作流终态判定；失败后下游可能停在 READY/PENDING。
+- P1-B：Adapter 取消确认、租约 fencing、幂等重试；当前取消仍会落到 `PAUSED`。
+- P1-C 证据驱动闭环、P2-A 恢复加固、P2-B 安全/容器加固。
+- 插件不内置 Ghidra/JADX/Frida/Playwright 等外部应用适配器（仍为 `not-implemented` 声明）；外部 Adapter 由可信宿主按 `role` 注册。
+- 子智能体可用工具来自当前 DSH 预设；若预设包含 shell / CUA 等工具，子智能体仍可能使用它们。尚未增加专用 worker 预设的硬工具白名单。
+
+### 升级说明
+
+- 从 1.1.0 升级：安装本包并重新加载插件即可；DSH 0.4.1-alpha.1 上已验证插件页停用/启用热重载。
+- 在提供 `subagents` 服务的 DSH 上默认使用 DSH 原生调度；在较旧 DSH（如 0.4.0-rc.1/rc.2）上保留外部 Adapter 路径。
+- 旧 `forge` 工具的动作、参数与输出保持兼容；工作流数据继续位于 `$DSH_HOME/forge/forge.db`，无 schema 迁移。
+
+### 制品
+
+- 见 Release 附件 `dsh-forge-1.2.0.tgz` 与 `dsh-forge-1.2.0.tgz.sha256`（下载后可用 `Get-FileHash -Algorithm SHA256` 或 `sha256sum -c` 校验）。
+
 ## v1.1.0 — 2026-12-31
 
 **按《DSH Forge 架构修复与执行闭环重构方案》完成 P0-A 与 P0-B，并用真实 DSH 0.4.0-rc.1 / rc.2 验证宿主入口。**

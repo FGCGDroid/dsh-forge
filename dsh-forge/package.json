@@ -1,9 +1,9 @@
 {
   "name": "dsh-forge",
-  "version": "1.1.0",
+  "version": "1.2.0",
   "private": true,
   "type": "module",
-  "description": "深锻（dsh-forge）合集插件：按 DSH Software Intelligence Ecosystem V2.0 规格，把 REA Workbench 2.0 与 Craft Anything Mode 2.0 组合进同一个会话，并提供 Shared Core（Project/Task/Run/Evidence/Artifact/Report）、Security Core（默认拒绝策略、审批绑定、审计）与 Adapter 声明层。",
+  "description": "深锻（dsh-forge）合集插件：按 DSH Software Intelligence Ecosystem V2.0 规格，把 REA Workbench 2.0 与 Craft Anything Mode 2.0 组合进同一个会话，并提供 Shared Core（Project/Task/Run/Evidence/Artifact/Report）、Security Core（默认拒绝策略、审批绑定、审计）、Adapter 声明层以及 DSH 原生托管子智能体工作流调度。",
   "author": "FGCGDroid",
   "license": "MIT",
   "icon": "./icon.svg",

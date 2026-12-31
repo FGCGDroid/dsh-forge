@@ -51,7 +51,7 @@ pnpm add link:<本目录绝对路径>
 { "workflowId": "..." }   // forge_status / forge_cancel / forge_report
 ```
 
-如果当前 DSH 提供 `subagents` 服务，`apply()` 会自动注册 `dsh-native`，`forge_run` 直接在当前会话下启动托管子智能体执行任务，**不需要先注册外部 Adapter 或启动外部应用**；子智能体沿用当前 DSH 预设、工具和模型。宿主仍可按 `role` 调用 `dshForge.registerAdapter(name, adapter)` 注册可信外部 Adapter，注册后会优先于 `dsh-native`。若宿主没有 `subagents` 服务且没有注册 Adapter，任务会失败，不会假装执行。工作流状态持久化在 `$DSH_HOME/forge/forge.db`。
+如果当前 DSH 提供 `subagents` 服务（已在 DSH 0.4.1-alpha.1 验证），`apply()` 会自动注册 `dsh-native`，`forge_run` 直接在当前会话下启动托管子智能体执行任务，**不需要先注册外部 Adapter 或启动外部应用**；子智能体沿用当前 DSH 预设、工具和模型。宿主仍可按 `role` 调用 `dshForge.registerAdapter(name, adapter)` 注册可信外部 Adapter，注册后会优先于 `dsh-native`。若宿主没有 `subagents` 服务且没有注册 Adapter，任务会失败，不会假装执行。工作流状态持久化在 `$DSH_HOME/forge/forge.db`。
 
 ## 4. 常见问题
 

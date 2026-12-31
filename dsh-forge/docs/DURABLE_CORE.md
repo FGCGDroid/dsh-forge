@@ -62,6 +62,6 @@ try {
 
 运行 `npm test` 验证持久化、依赖、租约恢复、审批绑定与策略拒绝。运行 `npm run check` 执行完整的本地静态检查和测试。
 
-真实 DSH 生命周期测试可通过 `npm ci --ignore-scripts --prefix tests/real-dsh` 和 `node tests/real-dsh/smoke.mjs` 运行。测试固定依赖版本，无需模型凭据。
+真实 DSH 生命周期测试可通过 `npm ci --ignore-scripts --prefix tests/real-dsh` 和 `node tests/real-dsh/smoke.mjs`、`node tests/real-dsh/plugin-smoke.mjs` 运行。测试固定依赖版本，无需模型凭据。原生调度已由 `tests/unit/dsh-native.test.mjs`、`tests/integration/forge-service.test.mjs` 与安装中的 DSH 0.4.1-alpha.1 真实 `SubagentRuntime` 宿主级冒烟（测试模型响应）验证。
 
 数据库版本 4 为证据建立全文索引，升级时会索引已有记录。`EvidenceLedger.search` 支持 ID、源哈希和关键词检索，`related` 支持项目范围内的证据关系遍历。可信宿主可传入可见范围过滤结果。
