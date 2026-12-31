@@ -50,8 +50,8 @@ export function decide(input = {}) {
     const action = typeof input.action === 'string' ? input.action.trim() : ''
     if (action === '') return decision('DENY', 'ACTION_MISSING')
 
+    if (!Object.hasOwn(REGISTRY, action)) return decision('DENY', 'ACTION_NOT_REGISTERED', { scope: action })
     const entry = REGISTRY[action]
-    if (entry === undefined) return decision('DENY', 'ACTION_NOT_REGISTERED', { scope: action })
 
     if (typeof input.capability === 'string' && input.capability !== '') {
       if (!CAPABILITIES.includes(input.capability)) return decision('DENY', 'CAPABILITY_UNKNOWN', { scope: action })
