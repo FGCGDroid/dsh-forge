@@ -7,11 +7,12 @@
 | 层 | 覆盖对象 | 触发 | 文件 |
 |---|---|---|---|
 | Unit | 纯函数：Schema、状态机、策略、清单、报告、日志、错误 | 每次提交 | `tests/unit/*.test.mjs` |
-| Integration | 工具入口、CLI、fixtures | 每次 PR | `tests/integration/*.test.mjs` |
+| Integration | 工具入口、CLI、fixtures、ForgeService、Runtime Artifact Contract/资源锁、REA 桥 | 每次 PR | `tests/integration/*.test.mjs` |
+| Craft | 内置 Craft 引擎、G1–G5、11 阶段流水线、路径与构造边界 | 每次 PR | `tests/craft/*.test.mjs` |
 | Security | §10.2 的 SEC-001~010 | **P0 必过** | `tests/security/sec.test.mjs` |
 | End-to-End | 与真实 DSH 会话联调 | Beta 前 | `tests/real-dsh/smoke.mjs`、`plugin-smoke.mjs`（本地模拟模型响应；真实模型未验证） |
 | Compatibility | DSH / Node / Windows / Linux | 发布前 | 见 `docs/RELEASE_CHECKLIST.md` |
-| Performance | 大文件、并发、内存峰值 | 建立基准 | 未建立 |
+| Performance | 大文件、并发、内存峰值 | 建立基准 | 未建立性能基准；`tests/unit/resources.test.mjs` 只验证调度/锁行为 |
 
 ## 2. 安全用例对照（§10.2）
 
@@ -41,20 +42,21 @@ node --test --test-isolation=none tests/security/sec.test.mjs
 node --test --test-isolation=none tests/unit/*.test.mjs
 ```
 
-## 4. 当前结果（本轮实测）
+## 4. 当前结果（v1.6.0 本轮实测）
 
 | 套件 | 文件 | 数量 |
 |---|---|---|
-| Unit | schema / task / policy / adapters / report / logging / errors | 见运行输出 |
-| Integration | tool / cli / fixtures | 见运行输出 |
-| Security | sec（SEC-001~010，含父级链接与审批 nonce） | **见运行输出** |
+| 全量 `npm test` | tests/unit、tests/integration、tests/craft、tests/security | **427/427 通过** |
+| 新增专项 | knowledge / dashboard / adapter-schema / resources / ReaEngine / runtime-contract / policy L0–L5 | 已包含在全量中 |
+| Security | sec（SEC-001~010，含父级链接与审批 nonce） | 随全量通过 |
+| Real DSH | `tests/real-dsh/smoke.mjs`、`plugin-smoke.mjs` | 使用固定真实 DSH Agent + 本地模拟模型响应；本轮发布前复跑 |
+| CI | Windows/Ubuntu Node 22/24 + 真实容器隔离 | 由 GitHub Actions 发布前复跑 |
 
-> 具体数字以 `npm test` 的实时输出为准。本文件不写死会漂移的数字；
-> 若测试失败，**不得**把本节改成"通过"（规格 §10.3）。
+> 数字以发布前最后一次 `npm test` 实时输出为准；若测试失败，**不得**把本节改成“通过”（规格 §10.3）。
 
 ## 5. 未建立的基线
 
-- **性能基准**：没有大文件样本与并发压测。
-- **端到端**：没有真实 DSH 会话跑通记录。
-- **跨平台**：只在 Windows 11 x64 上跑过。
-- **兼容矩阵**：DSH 版本只记录 0.2.2-rc.5（来自 bundle manifest），Cordis 版本**未确认**。
+- **性能基准**：没有大文件样本、长时并发与内存峰值基准。
+- **真实模型/外部服务端到端**：真实 DSH 宿主与模拟模型响应的冒烟通过；真实模型、真实 Ghidra/JADX/Frida/REA 服务和目标机器 Docker 未验收。
+- **跨进程锁**：`ResourceScheduler`/`WorkspaceWriteLocks` 是进程内机制，没有跨进程压力结论。
+- **兼容矩阵**：以发布前真实 DSH 冒烟与 GitHub Actions 平台结果为准；真实外部 REA 服务版本组合未验收。

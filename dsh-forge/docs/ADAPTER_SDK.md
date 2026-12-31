@@ -1,7 +1,6 @@
 # ADAPTER SDK（适配器接入）
 
-规格 §7.1 生命周期 + §7.2 清单字段。本文档描述**当前真实可用的接入方式**：
-你可以登记清单、推进生命周期；但**不能执行**——本插件不提供执行层。
+规格 §7.1 生命周期 + §7.2 清单字段。本文档区分两层：声明清单注册表用于记录外部工具元数据，**登记不等于实现或可用**；真正可执行的是宿主显式注册给 `ForgeService` / `AdapterRegistry` / `ToolExecutor` / `forge_rea` 的可信执行器，或 DSH 原生子智能体。插件本身仍不内置 Ghidra/JADX/Frida/Playwright 可执行 Adapter。
 
 ## 1. 清单字段（§7.2）
 
@@ -48,6 +47,34 @@ registry.advance('jadx', 'execute')      // 失败：跳步
 3. 写清单校验测试（`tests/unit/adapters.test.mjs` 里有模板）。
 4. 真实现执行层时，**必须先**：审批绑定（`adapter.execute` 属需审批动作）、超时、配额、输出转 Evidence。
 5. 把 `status` 改成 `experimental`，并在 `docs/RELEASE_CHECKLIST.md` 记录验证环境。
+
+### 可执行 Adapter 与统一 JSON Schema
+
+`ForgeService.registerAdapter(name, adapter)` / `apply(ctx, {adapters})` 注册的执行器需要 `execute(task, options)` 与 `verify(output, task, options)`，可选：
+
+```js
+{
+  version: '1.0.0',
+  inputSchema: { type: 'object', required: ['role', 'title'], properties: {
+    role: { type: 'string' }, title: { type: 'string' }, stage: { type: 'string' },
+  } },
+  outputSchema: { type: 'object', required: ['ok'], properties: { ok: { type: 'boolean' } } },
+  validateInput: async (task) => true,       // 与 inputSchema 同时生效
+  validateOutput: async (output) => true,    // 与 outputSchema 同时生效
+  healthCheck: async () => ({ available: true }),
+  async execute(task, { signal, execution, context }) { return { ok: true } },
+  async verify(output) { return output.ok === true },
+  async cancel(execution, reason, context) { return { confirmed: true } },
+  async collectArtifacts(executionId, context) { return [] },
+  async shutdown(context) {},
+}
+```
+
+- 输入校验在 authorize/execute 前，输出校验在 verify 前；Schema 或钩子失败即拒绝，不自动重试。
+- 支持的关键字：`type / enum / const / oneOf / anyOf / pattern / minLength / maxLength / minimum / maximum / exclusiveMinimum / exclusiveMaximum / minItems / maxItems / items / required / properties / additionalProperties`（对象或 false）。未支持关键字被忽略，不等同完整 JSON Schema draft。
+- `ToolExecutor` 的 operation 同样支持 `inputSchema/outputSchema` 或旧的 `validateInput/validateOutput`（至少提供其中一种），并保持健康、授权、并发槽位与审计。
+- `createDshReaProvider` 的 operations 使用相同约定；`forge_rea` 的外部提供器通过 `AnalysisProviders` 注册，并另需宿主 `reaAuthorizer`。
+- Runtime 的 `ResourceScheduler` 与 `WorkspaceWriteLocks` 控制并发额度与写阶段串行，均为进程内；不替代 OS/容器隔离或跨进程锁。
 
 ## 4. 硬性要求（缺一条就不接受）
 

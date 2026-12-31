@@ -25,6 +25,11 @@ import { assessDrift, assessNeeds, createEvidenceBinding, normalizeNeeds, normal
 import { importCraftEvidence } from '../evidence/craft-bridge.js'
 import { realPath } from '../security/paths.js'
 import { ProjectWorkspace } from '../storage/workspace.js'
+import { KnowledgeBase } from '../knowledge/store.js'
+import { renderDashboardHtml } from '../ui/dashboard.js'
+import { prepareCraft } from '../engines/craft/prepare.js'
+import { BuildWorkspace } from '../engines/craft/workspace.js'
+import { ResourceScheduler, WorkspaceWriteLocks } from '../security/resources.js'
 
 const EVIDENCE_GATED_STAGES = new Set(['spec', 'build', 'check', 'review', 'deliver'])
 
@@ -140,6 +145,10 @@ export class ForgeService {
   #independentVerify
   #importRoots = []
   #workspaceRoot = null
+  #craftAuthorizer = null
+  #artifactDirectory = null
+  #scheduler
+  #workspaceLocks
 
   constructor(options = {}) {
     if (!isObject(options)) throw new TypeError('ForgeService options must be an object')
@@ -167,6 +176,20 @@ export class ForgeService {
     this.#timeoutMs = options.timeoutMs ?? 55000
     this.#maxExecutions = options.maxExecutions ?? 1000
     this.#maxAttempts = options.maxAttempts ?? 1
+    const maxConcurrentTasks = options.maxConcurrentTasks ?? 32
+    this.#scheduler = options.scheduler ?? new ResourceScheduler({
+      maxConcurrent: maxConcurrentTasks,
+      maxPerProject: options.maxProjectTasks ??
+        Math.min(32, Math.max(1, options.concurrency ?? 2), maxConcurrentTasks),
+    })
+    if (typeof this.#scheduler?.acquire !== 'function' || typeof this.#scheduler?.snapshot !== 'function') {
+      throw new Error('scheduler must expose acquire() and snapshot()')
+    }
+    this.#workspaceLocks = options.workspaceLocks ?? new WorkspaceWriteLocks()
+    if (typeof this.#workspaceLocks?.acquire !== 'function' ||
+        typeof this.#workspaceLocks?.snapshot !== 'function') {
+      throw new Error('workspaceLocks must expose acquire() and snapshot()')
+    }
     this.#shouldRetry = options.shouldRetry
     this.#independentVerify = options.independentVerify
     const importRoots = options.importRoots ?? [process.cwd()]
@@ -177,6 +200,18 @@ export class ForgeService {
     if (options.workspaceRoot !== undefined) {
       if (!nonEmpty(options.workspaceRoot)) throw new Error('workspaceRoot must be a non-empty path')
       this.#workspaceRoot = resolve(options.workspaceRoot)
+    }
+    if (options.craftAuthorizer !== undefined) {
+      if (typeof options.craftAuthorizer !== 'function') throw new Error('craftAuthorizer must be a function')
+      this.#craftAuthorizer = options.craftAuthorizer
+    }
+    if (options.artifactDirectory !== undefined) {
+      if (!nonEmpty(options.artifactDirectory)) throw new Error('artifactDirectory must be a non-empty path')
+      this.#artifactDirectory = resolve(options.artifactDirectory)
+    } else if (this.#workspaceRoot !== null) {
+      this.#artifactDirectory = join(this.#workspaceRoot, 'artifacts')
+    } else if (this.#storePath !== ':memory:') {
+      this.#artifactDirectory = join(dirname(this.#storePath), 'forge-data', 'artifacts')
     }
     if (typeof this.#shouldRetry !== 'undefined' && typeof this.#shouldRetry !== 'function') {
       throw new Error('shouldRetry must be a function when provided')
@@ -202,7 +237,8 @@ export class ForgeService {
     if (this.#closed) throw new Error('ForgeService is shut down')
     if (this.#store === null) {
       if (this.#storePath !== ':memory:') mkdirSync(dirname(this.#storePath), { recursive: true })
-      this.#store = new ForgeStore(this.#storePath)
+      this.#store = new ForgeStore(this.#storePath,
+        this.#artifactDirectory !== null ? { artifactDirectory: this.#artifactDirectory } : {})
     }
     return this.#store
   }
@@ -272,6 +308,7 @@ export class ForgeService {
       cancelRequested: false,
       results: [],
       error: null,
+      craftContract: null,
     }
   }
 
@@ -304,7 +341,10 @@ export class ForgeService {
     return {
       ...planned, ...task, role: planned.role, stage: planned.stage, title: planned.title, dependencies: planned.dependencies,
       ...(record.plan.evidenceBinding ? { evidenceBindingDigest: record.plan.evidenceBinding.digest } : {}),
+      ...(record.plan.evidenceBinding
+        ? { evidenceIds: Object.keys(record.plan.evidenceBinding.evidence ?? {}).sort() } : {}),
       ...(record.plan.specRef ? { specRef: record.plan.specRef } : {}),
+      workflowId: record.workflowId,
       acceptance: Array.isArray(record.plan.acceptance) ? [...record.plan.acceptance] : [],
       planRevision: record.plan.revision ?? 1,
       ...(nonEmpty(record.plan.correlationId) ? { correlationId: record.plan.correlationId } : {}),
@@ -425,6 +465,25 @@ export class ForgeService {
       try { specRef = normalizeSpecRef(input.specRef) }
       catch (error) { errors.push(safeMessage(error, this.#storePath)) }
     }
+    let craftInput = null
+    if (input.craft !== undefined) {
+      if (!isObject(input.craft)) errors.push('craft must be an object when provided')
+      else {
+        const craft = input.craft
+        if (!['clean-room', 'deep'].includes(craft.mode)) errors.push('craft.mode must be clean-room or deep')
+        if (!Array.isArray(craft.rules) || craft.rules.length === 0) errors.push('craft.rules must be a non-empty array')
+        if (!isObject(craft.requirements)) errors.push('craft.requirements must be an object')
+        if (!isObject(craft.plan)) errors.push('craft.plan must be an object')
+        if (!nonEmpty(craft.specText)) errors.push('craft.specText must be a non-empty string')
+        if (craft.authorization !== undefined) errors.push('craft.authorization cannot be supplied through plan input')
+        if (errors.length === 0) {
+          craftInput = {
+            mode: craft.mode, rules: craft.rules, requirements: craft.requirements,
+            plan: craft.plan, specText: craft.specText,
+          }
+        }
+      }
+    }
     if (errors.length > 0) return invalidArguments(errors)
 
     const policy = decide({ action: 'workflow.plan', capability: 'WRITE', scope: { projectId: input.projectId ?? null } })
@@ -455,6 +514,7 @@ export class ForgeService {
       })
       plan.maxAttempts = this.#maxAttempts
       plan.correlationId = correlationId
+      if (craftInput !== null) plan.craft = craftInput
       if (specRef) plan.specRef = specRef
       if (previous) {
         plan.revision = (previous.plan.revision ?? 1) + 1
@@ -640,6 +700,18 @@ export class ForgeService {
     const taskIds = record.plan.tasks.map((task) => task.id)
     record.runPromise = (async () => {
       try {
+        let buildWorkspace = null
+        if (record.plan.craft && this.#workspaceRoot !== null) {
+          const workspace = new ProjectWorkspace(this.#workspaceRoot, record.project)
+          await workspace.initialize({
+            name: store.getProject(record.project)?.name ?? null,
+            workflowId: record.workflowId,
+            correlationId: record.plan.correlationId,
+          })
+          buildWorkspace = await new BuildWorkspace(
+            join(workspace.root, 'build'), join(workspace.root, 'capture'),
+          ).initialize()
+        }
         record.results = await runReadyTasks({
           store,
           project: record.project,
@@ -673,6 +745,48 @@ export class ForgeService {
                 throw error
               }
             }
+            if (record.plan.craft && ['build', 'check', 'review', 'deliver'].includes(enriched.stage)) {
+              if (!record.craftContract) {
+                let authorization = null
+                if (this.#craftAuthorizer !== null) {
+                  try {
+                    authorization = await this.#craftAuthorizer({
+                      project: record.project, plan: record.plan, task: enriched,
+                    }) ?? null
+                  } catch { authorization = null }
+                }
+                let prepared
+                try {
+                  prepared = prepareCraft({
+                    ledger, project: record.project,
+                    mode: record.plan.craft.mode,
+                    authorization,
+                    rules: record.plan.craft.rules,
+                    requirements: record.plan.craft.requirements,
+                    plan: record.plan.craft.plan,
+                    specText: record.plan.craft.specText,
+                  })
+                } catch (error) {
+                  const failure = new Error(`Craft build contract rejected: ${safeMessage(error, this.#storePath)}`)
+                  failure.code = 'CRAFT_PREPARATION_FAILED'
+                  failure.needsReplan = true
+                  throw failure
+                }
+                if (!prepared.ready) {
+                  const failure = new Error('Craft preparation is not ready: requirements/spec/plan validation failed')
+                  failure.code = 'CRAFT_PREPARATION_FAILED'
+                  failure.needsReplan = true
+                  failure.checks = prepared.checks
+                  throw failure
+                }
+                const hash = store.putArtifact(record.project, JSON.stringify(prepared.contract), 'application/json', {
+                  correlationId: record.plan.correlationId, workflowId: record.workflowId,
+                })
+                record.craftContract = { hash, contract: prepared.contract }
+              }
+              enriched.buildContractHash = record.craftContract.hash
+              enriched.buildContract = record.craftContract.contract
+            }
             return enriched
           },
           authorize: this.#authorize,
@@ -684,9 +798,12 @@ export class ForgeService {
           maxAttempts: this.#maxAttempts,
           shouldRetry: this.#shouldRetry,
           ...(this.#independentVerify !== undefined ? { independentVerify: this.#independentVerify } : {}),
+          scheduler: this.#scheduler,
+          workspaceLocks: this.#workspaceLocks,
           context: {
             parentAgent: record.parentAgent,
             getDependencyResults: (taskId) => store.getDependencyResults(record.project, taskId),
+            ...(buildWorkspace !== null ? { buildWorkspace } : {}),
           },
           requestCorrelationId,
         })
@@ -1124,6 +1241,140 @@ export class ForgeService {
         ok: false, error_code: 'EVIDENCE_FAILED', error: safeMessage(error, this.#storePath),
         correlationId, requestCorrelationId,
       }
+    }
+  }
+
+  /** Project knowledge base operations (append-only, revision, retrieval). */
+  async knowledge(input = {}, options = {}) {
+    if (this.#closed) return this.#closedResult()
+    const requestCorrelationId = requestId(options?.correlationId)
+    if (!isObject(input)) return invalidArguments(['input must be an object'])
+    const action = input.action
+    if (!['append', 'get', 'list', 'search', 'retrieve', 'revisions'].includes(action)) {
+      return invalidArguments(['action must be one of append, get, list, search, retrieve, revisions'])
+    }
+    let store
+    try { store = this.#ensureStore() } catch (error) {
+      return { ok: false, error_code: 'STORE_UNAVAILABLE', error: safeMessage(error, this.#storePath) }
+    }
+    let project, workflowId = null, correlationId = requestCorrelationId
+    if (input.workflowId !== undefined || input.planId !== undefined) {
+      const idInfo = readWorkflowId(input)
+      if (idInfo.error) return invalidArguments([idInfo.error])
+      let record
+      try { record = this.#loadRecord(idInfo.id) } catch (error) {
+        return { ok: false, error_code: 'WORKFLOW_LOAD_FAILED', error: safeMessage(error, this.#storePath) }
+      }
+      if (!record) return { ok: false, error_code: 'WORKFLOW_NOT_FOUND', error: 'Workflow not found' }
+      project = record.project
+      workflowId = record.workflowId
+      correlationId = record.plan.correlationId ?? requestCorrelationId
+    } else if (nonEmpty(input.projectId)) {
+      if (!store.getProject(input.projectId)) return { ok: false, error_code: 'PROJECT_NOT_FOUND', error: 'Project not found' }
+      project = input.projectId
+    } else {
+      return invalidArguments(['workflowId, planId or projectId is required'])
+    }
+    const kb = new KnowledgeBase(store)
+    const meta = { correlationId, ...(workflowId ? { workflowId } : {}) }
+    try {
+      if (action === 'append') {
+        const policy = decide({ action: 'knowledge.record', capability: 'WRITE', scope: { projectId: project } })
+        if (policy.decision !== 'ALLOW') return { ok: false, error_code: policy.reason_code, decision: policy }
+        if (!isObject(input.knowledge)) return invalidArguments(['knowledge must be an object'])
+        const item = kb.append(project, input.knowledge, meta)
+        return { ok: true, item, correlationId, requestCorrelationId }
+      }
+      const policy = decide({ action: 'knowledge.read', capability: 'READ' })
+      if (policy.decision !== 'ALLOW') return { ok: false, error_code: policy.reason_code, decision: policy }
+      if (action === 'get') {
+        if (!nonEmpty(input.knowledgeId)) return invalidArguments(['knowledgeId is required'])
+        return { ok: true, item: kb.get(project, input.knowledgeId), correlationId, requestCorrelationId }
+      }
+      if (action === 'revisions') {
+        if (!nonEmpty(input.knowledgeId)) return invalidArguments(['knowledgeId is required'])
+        const items = kb.revisions(project, input.knowledgeId)
+        return { ok: true, items, count: items.length, correlationId, requestCorrelationId }
+      }
+      if (action === 'list') {
+        if (input.limit !== undefined && (!Number.isSafeInteger(input.limit) || input.limit < 1 || input.limit > 5000)) {
+          return invalidArguments(['limit must be an integer between 1 and 5000'])
+        }
+        const items = kb.list(project, {
+          ...(input.kind !== undefined ? { kind: input.kind } : {}),
+          ...(input.tag !== undefined ? { tag: input.tag } : {}),
+          limit: input.limit ?? 1000,
+        })
+        return { ok: true, items, count: items.length, correlationId, requestCorrelationId }
+      }
+      if (!nonEmpty(input.query)) return invalidArguments(['query is required'])
+      if (input.limit !== undefined && (!Number.isSafeInteger(input.limit) || input.limit < 1 || input.limit > 100)) {
+        return invalidArguments(['limit must be an integer between 1 and 100'])
+      }
+      const result = await kb.retrieve(project, input.query, {
+        ...(input.limit !== undefined ? { limit: input.limit } : {}),
+        includeGraph: action === 'retrieve' && input.includeGraph !== false,
+      })
+      return { ok: true, ...result, correlationId, requestCorrelationId }
+    } catch (error) {
+      return {
+        ok: false, error_code: 'KNOWLEDGE_FAILED', error: safeMessage(error, this.#storePath),
+        correlationId, requestCorrelationId,
+      }
+    }
+  }
+
+  /** Offline read-only HTML dashboard for one workflow (no server, no scripts). */
+  async dashboard(input = {}, options = {}) {
+    if (this.#closed) return this.#closedResult()
+    const requestCorrelationId = requestId(options?.correlationId)
+    if (!isObject(input)) return invalidArguments(['input must be an object'])
+    const idInfo = readWorkflowId(input)
+    if (idInfo.error) return invalidArguments([idInfo.error])
+    const policy = decide({ action: 'report.build', capability: 'READ' })
+    if (policy.decision !== 'ALLOW') return { ok: false, error_code: policy.reason_code, decision: policy }
+    let record
+    try { record = this.#loadRecord(idInfo.id) } catch (error) {
+      return { ok: false, error_code: 'WORKFLOW_LOAD_FAILED', error: safeMessage(error, this.#storePath) }
+    }
+    if (!record) return { ok: false, error_code: 'WORKFLOW_NOT_FOUND', error: 'Workflow not found' }
+    try {
+      const summary = this.#summarize(record)
+      const reportResult = await this.report({ workflowId: record.workflowId, format: 'json' }, {
+        correlationId: requestCorrelationId,
+      })
+      if (!reportResult.ok) return reportResult
+      const store = this.#ensureStore()
+      const evidence = new EvidenceLedger(store).list(record.project, { limit: 5000 })
+      const knowledge = new KnowledgeBase(store).list(record.project, { limit: 5000 })
+      const html = renderDashboardHtml({
+        title: `Forge workflow ${record.workflowId}`,
+        workflow: summary,
+        report: reportResult.report,
+        evidence,
+        knowledge,
+        generatedAt: new Date().toISOString(),
+      })
+      return {
+        ok: true, workflowId: record.workflowId, planId: record.planId,
+        correlationId: summary.correlationId ?? null, requestCorrelationId,
+        html, bytes: Buffer.byteLength(html, 'utf8'),
+      }
+    } catch (error) {
+      return { ok: false, error_code: 'DASHBOARD_FAILED', error: safeMessage(error, this.#storePath) }
+    }
+  }
+
+  /** Current in-process resource quota and workspace write-lock state. */
+  resources() {
+    return {
+      concurrency: this.#concurrency,
+      timeoutMs: this.#timeoutMs,
+      maxExecutions: this.#maxExecutions,
+      maxAttempts: this.#maxAttempts,
+      scheduler: this.#scheduler.snapshot(),
+      workspaceLocks: this.#workspaceLocks.snapshot(),
+      scope: 'process',
     }
   }
 

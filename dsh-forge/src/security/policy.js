@@ -18,22 +18,42 @@ export const DECISIONS = Object.freeze(['ALLOW', 'DENY', 'REQUIRE_APPROVAL'])
 export const CAPABILITIES = Object.freeze(['READ', 'WRITE', 'EXECUTE', 'NETWORK', 'SYSTEM'])
 const consumedNonces = new Map()
 
+/**
+ * Explicit risk mapping (FORGE 2.0 §6). Every registered action carries one
+ * level; callers can impose a ceiling with `decide({maxRiskLevel})`.
+ */
+export const RISK_LEVELS = Object.freeze({
+  L0: { rank: 0, name: '只读观测', description: '无副作用的读取、统计与报告构建' },
+  L1: { rank: 1, name: '可审计追加', description: '追加证据/知识或迁移任务状态，不修改外部目标' },
+  L2: { rank: 2, name: '受控本地写入', description: '初始化项目、持久化计划或取消工作流' },
+  L3: { rank: 3, name: '本地执行', description: '启动编排 Runtime；实际外部执行仍由 adapter.execute 审批' },
+  L4: { rank: 4, name: '外部系统/安全敏感', description: '执行外部适配器或签发限时审批，需要宿主审批/确认' },
+  L5: { rank: 5, name: '破坏性/不可逆', description: '删除、越界写入或不可逆外部动作；当前无默认登记动作，默认拒绝' },
+})
+
+const riskRank = (level) => RISK_LEVELS[level]?.rank ?? -1
+
 /** 默认拒绝：只有登记在册的动作才可能被允许 */
 export const REGISTRY = Object.freeze({
-  'project.init': { capabilities: ['WRITE'], requiresApproval: true },
-  'project.read': { capabilities: ['READ'], requiresApproval: false },
-  'task.transition': { capabilities: ['WRITE'], requiresApproval: false, note: '只写状态与审计' },
-  'task.read': { capabilities: ['READ'], requiresApproval: false },
-  'evidence.record': { capabilities: ['WRITE'], requiresApproval: false, note: '只追加证据' },
-  'evidence.read': { capabilities: ['READ'], requiresApproval: false },
-  'adapter.list': { capabilities: ['READ'], requiresApproval: false },
-  'adapter.execute': { capabilities: ['EXECUTE'], requiresApproval: true, note: '执行外部适配器必须逐次批准' },
-  'report.build': { capabilities: ['READ'], requiresApproval: false },
-  'workflow.plan': { capabilities: ['WRITE'], requiresApproval: false, note: '持久化计划与任务，不执行外部动作' },
-  'workflow.read': { capabilities: ['READ'], requiresApproval: false },
-  'workflow.run': { capabilities: ['EXECUTE'], requiresApproval: false, note: '启动编排 Runtime；每个 adapter.execute 仍需单独审批' },
-  'workflow.cancel': { capabilities: ['WRITE'], requiresApproval: false },
-  'workflow.approve': { capabilities: ['SYSTEM'], requiresApproval: false, note: '写入限时 adapter 执行审批；DSH 宿主在工具入口另行向用户确认' },
+  'project.init': { capabilities: ['WRITE'], requiresApproval: true, riskLevel: 'L2' },
+  'project.read': { capabilities: ['READ'], requiresApproval: false, riskLevel: 'L0' },
+  'task.transition': { capabilities: ['WRITE'], requiresApproval: false, note: '只写状态与审计', riskLevel: 'L1' },
+  'task.read': { capabilities: ['READ'], requiresApproval: false, riskLevel: 'L0' },
+  'evidence.record': { capabilities: ['WRITE'], requiresApproval: false, note: '只追加证据', riskLevel: 'L1' },
+  'evidence.read': { capabilities: ['READ'], requiresApproval: false, riskLevel: 'L0' },
+  'knowledge.record': { capabilities: ['WRITE'], requiresApproval: false, note: '只追加知识项', riskLevel: 'L1' },
+  'knowledge.read': { capabilities: ['READ'], requiresApproval: false, riskLevel: 'L0' },
+  'rea.capabilities': { capabilities: ['READ'], requiresApproval: false, note: '只读能力矩阵', riskLevel: 'L0' },
+  'rea.analyze': { capabilities: ['READ', 'EXECUTE'], requiresApproval: false, note: '有界本地静态分析，不执行样本', riskLevel: 'L2' },
+  'rea.provider.analyze': { capabilities: ['EXECUTE'], requiresApproval: false, note: '外部提供器分析必须同时通过宿主 reaAuthorizer', riskLevel: 'L4' },
+  'adapter.list': { capabilities: ['READ'], requiresApproval: false, riskLevel: 'L0' },
+  'adapter.execute': { capabilities: ['EXECUTE'], requiresApproval: true, note: '执行外部适配器必须逐次批准', riskLevel: 'L4' },
+  'report.build': { capabilities: ['READ'], requiresApproval: false, riskLevel: 'L0' },
+  'workflow.plan': { capabilities: ['WRITE'], requiresApproval: false, note: '持久化计划与任务，不执行外部动作', riskLevel: 'L2' },
+  'workflow.read': { capabilities: ['READ'], requiresApproval: false, riskLevel: 'L0' },
+  'workflow.run': { capabilities: ['EXECUTE'], requiresApproval: false, note: '启动编排 Runtime；每个 adapter.execute 仍需单独审批', riskLevel: 'L3' },
+  'workflow.cancel': { capabilities: ['WRITE'], requiresApproval: false, riskLevel: 'L2' },
+  'workflow.approve': { capabilities: ['SYSTEM'], requiresApproval: false, note: '写入限时 adapter 执行审批；DSH 宿主在工具入口另行向用户确认', riskLevel: 'L4' },
 })
 
 const decision = (value, reasonCode, extra = {}) => ({
@@ -42,6 +62,9 @@ const decision = (value, reasonCode, extra = {}) => ({
   policy_id: POLICY_ID,
   scope: extra.scope ?? null,
   expires_at: extra.expiresAt ?? null,
+  risk_level: extra.riskLevel ?? null,
+  ...(extra.riskLevel !== undefined && RISK_LEVELS[extra.riskLevel]
+    ? { risk_name: RISK_LEVELS[extra.riskLevel].name } : {}),
   ...(extra.detail === undefined ? {} : { detail: extra.detail }),
 })
 
@@ -58,17 +81,30 @@ export function decide(input = {}) {
 
     if (!Object.hasOwn(REGISTRY, action)) return decision('DENY', 'ACTION_NOT_REGISTERED', { scope: action })
     const entry = REGISTRY[action]
+    const denied = (reasonCode, extra = {}) => decision('DENY', reasonCode, { riskLevel: entry.riskLevel, ...extra })
 
     if (typeof input.capability === 'string' && input.capability !== '') {
-      if (!CAPABILITIES.includes(input.capability)) return decision('DENY', 'CAPABILITY_UNKNOWN', { scope: action })
-      if (!entry.capabilities.includes(input.capability)) return decision('DENY', 'CAPABILITY_NOT_DECLARED', { scope: action })
+      if (!CAPABILITIES.includes(input.capability)) return denied('CAPABILITY_UNKNOWN', { scope: action })
+      if (!entry.capabilities.includes(input.capability)) return denied('CAPABILITY_NOT_DECLARED', { scope: action })
     }
 
     if (input.network === true && !entry.capabilities.includes('NETWORK')) {
-      return decision('DENY', 'NETWORK_NOT_DECLARED', { scope: action })
+      return denied('NETWORK_NOT_DECLARED', { scope: action })
     }
     if (input.write === true && !entry.capabilities.includes('WRITE')) {
-      return decision('DENY', 'WRITE_NOT_DECLARED', { scope: action })
+      return denied('WRITE_NOT_DECLARED', { scope: action })
+    }
+
+    if (input.maxRiskLevel !== undefined) {
+      if (typeof input.maxRiskLevel !== 'string' || !Object.hasOwn(RISK_LEVELS, input.maxRiskLevel)) {
+        return denied('RISK_LEVEL_UNKNOWN', { scope: action })
+      }
+      if (riskRank(entry.riskLevel) > riskRank(input.maxRiskLevel)) {
+        return denied('RISK_EXCEEDS_CEILING', {
+          scope: action,
+          detail: `${action} is ${entry.riskLevel}; ceiling is ${input.maxRiskLevel}`,
+        })
+      }
     }
 
     if (entry.requiresApproval === true) {
@@ -76,12 +112,16 @@ export function decide(input = {}) {
         consume: input.consumeApproval === true,
       })
       if (!approved.ok) {
-        return decision('REQUIRE_APPROVAL', approved.reason_code, { scope: action, detail: approved.detail })
+        return decision('REQUIRE_APPROVAL', approved.reason_code, {
+          scope: action, detail: approved.detail, riskLevel: entry.riskLevel,
+        })
       }
-      return decision('ALLOW', 'APPROVED', { scope: action, expiresAt: input.approval.expires_at })
+      return decision('ALLOW', 'APPROVED', {
+        scope: action, expiresAt: input.approval.expires_at, riskLevel: entry.riskLevel,
+      })
     }
 
-    return decision('ALLOW', 'REGISTERED', { scope: action })
+    return decision('ALLOW', 'REGISTERED', { scope: action, riskLevel: entry.riskLevel })
   } catch (error) {
     return decision('DENY', 'POLICY_ERROR', { detail: error instanceof Error ? error.message : String(error) })
   }

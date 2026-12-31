@@ -214,6 +214,53 @@ export function evidence(input) {
   })
 }
 
+/** Knowledge entity (FORGE 2.0 §7): project-scoped, append-only knowledge items. */
+export function knowledge(input) {
+  const errors = []
+  if (!isObject(input)) return fail(['knowledge 必须是对象'])
+  requireVersion(input, errors)
+  if (!nonEmpty(input.id)) errors.push('缺少 id')
+  if (!nonEmpty(input.project_id)) errors.push('缺少 project_id')
+  if (!nonEmpty(input.kind)) errors.push('缺少 kind')
+  if (!nonEmpty(input.title)) errors.push('缺少 title')
+  if (!nonEmpty(input.content)) errors.push('缺少 content')
+  if (!nonEmpty(input.created_at)) errors.push('缺少 created_at')
+  if (input.tags !== undefined && !Array.isArray(input.tags)) errors.push('tags 必须是数组')
+  if (input.source_evidence_ids !== undefined && !Array.isArray(input.source_evidence_ids)) {
+    errors.push('source_evidence_ids 必须是数组')
+  }
+  if (input.relationships !== undefined && !Array.isArray(input.relationships)) errors.push('relationships 必须是数组')
+  if (input.revision !== undefined && (!Number.isSafeInteger(input.revision) || input.revision < 1)) {
+    errors.push('revision 必须是正整数')
+  }
+  if (input.confidence !== undefined &&
+      !((typeof input.confidence === 'number' && Number.isFinite(input.confidence) &&
+          input.confidence >= 0 && input.confidence <= 1) ||
+        (typeof input.confidence === 'string' && input.confidence.trim() !== ''))) {
+    errors.push('confidence 必须是 0-1 的数字或非空字符串')
+  }
+  if (errors.length > 0) return fail(errors)
+  return pass({
+    schema_version: SCHEMA_VERSION,
+    id: input.id,
+    project_id: input.project_id,
+    kind: input.kind.trim(),
+    title: input.title.trim(),
+    content: input.content,
+    tags: Array.isArray(input.tags) ? [...input.tags] : [],
+    source_evidence_ids: Array.isArray(input.source_evidence_ids) ? [...input.source_evidence_ids] : [],
+    relationships: Array.isArray(input.relationships) ? [...input.relationships] : [],
+    confidence: input.confidence ?? null,
+    status: nonEmpty(input.status) ? input.status : 'active',
+    created_at: input.created_at,
+    updated_at: nonEmpty(input.updated_at) ? input.updated_at : input.created_at,
+    revision: Number.isSafeInteger(input.revision) ? input.revision : 1,
+    ...(nonEmpty(input.supersedes) ? { supersedes: input.supersedes } : {}),
+    ...(nonEmpty(input.agent_run_id) ? { agent_run_id: input.agent_run_id } : {}),
+    ...(nonEmpty(input.source_ref) ? { source_ref: input.source_ref } : {}),
+  })
+}
+
 /** Artifact（§5.1：id, project_id, sha256, kind, size, created_at） */
 export function artifact(input) {
   const errors = []

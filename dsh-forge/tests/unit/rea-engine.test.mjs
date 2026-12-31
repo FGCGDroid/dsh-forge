@@ -3,7 +3,7 @@ import assert from 'node:assert/strict'
 import { mkdtemp, writeFile, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { triageFile, compareTriage, AnalysisProviders, recordTriage, inspectLicenses, inspectHar } from '../../src/engines/rea/index.js'
+import { triageFile, compareTriage, AnalysisProviders, recordTriage, inspectLicenses, inspectHar, ReaEngine, REA_CAPABILITY_MATRIX, reaToolDefinition } from '../../src/engines/rea/index.js'
 import { ForgeStore } from '../../src/core/durable-store.js'
 import { EvidenceLedger } from '../../src/evidence/ledger.js'
 
@@ -143,4 +143,81 @@ test('offline inventories retain declarations and redact HAR payload data', () =
   assert.ok(!JSON.stringify(result).includes('private'))
   assert.throws(() => inspectHar('{}'), /entries/)
   assert.throws(() => inspectLicenses(' '.repeat(16 * 1024 * 1024 + 1)), /16 MiB/)
+})
+
+test('ReaEngine capability matrix routes local analysis and provider-only capabilities', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'forge-rea-matrix-'))
+  try {
+    const path = join(dir, 'sample.bin'), other = join(dir, 'other.bin')
+    await writeFile(path, Buffer.from('hello\nworld\n'))
+    await writeFile(other, Buffer.from('hello\nchanged\n'))
+    const providers = new AnalysisProviders()
+    let health = true
+    providers.register({
+      id: 'mock-rea', version: '1.0.0', capabilities: ['function-analysis', 'call-graph'],
+      healthCheck: () => ({ available: health }),
+      analyze: async (capability, input) => ({ capability, complete: false, limitations: ['mock provider'] }),
+    })
+    const engine = new ReaEngine({ providers })
+    const matrix = engine.capabilities()
+    assert.equal(matrix.length, 12)
+    assert.ok(matrix.every((entry) => REA_CAPABILITY_MATRIX.some((expected) => expected.id === entry.id)))
+    assert.equal(matrix.find((entry) => entry.id === 'triage').available, true)
+    assert.equal(matrix.find((entry) => entry.id === 'function-analysis').providers[0], 'mock-rea')
+    assert.equal(matrix.find((entry) => entry.id === 'runtime-analysis').available, false)
+
+    const authorize = async () => true
+    const triaged = await engine.analyze('triage', { path }, { authorize })
+    assert.equal(triaged.source, 'local')
+    assert.equal(triaged.result.format, 'unknown')
+    const staticResult = await engine.analyze('static-analysis', { path }, { authorize })
+    assert.equal(staticResult.source, 'local')
+    assert.ok(Array.isArray(staticResult.result.strings))
+    const compared = await engine.analyze('version-compare', {
+      before: triaged.result, after: await triageFile(other),
+    }, { authorize })
+    assert.equal(compared.source, 'local')
+    assert.ok(compared.result.added.includes('changed'))
+    const licenses = await engine.analyze('license-analysis', {
+      json: JSON.stringify({ packages: { '': { name: 'root', license: 'MIT' } } }),
+    }, { authorize })
+    assert.equal(licenses.result.entries.length, 1)
+    const protocol = await engine.analyze('protocol-analysis', {
+      har: JSON.stringify({ log: { entries: [{ request: { method: 'GET', url: 'https://example.org/a' }, response: { status: 200 } }] } }),
+    }, { authorize })
+    assert.equal(protocol.result.groups[0].origin, 'https://example.org')
+    const report = await engine.analyze('evidence-report', {
+      evidence: [{ evidence: { status: 'OBSERVED' }, trustLevel: 'observed' }],
+    }, { authorize })
+    assert.equal(report.result.total, 1)
+
+    const providerResult = await engine.analyze('function-analysis', { path }, { authorize })
+    assert.equal(providerResult.source, 'provider')
+    assert.equal(providerResult.providerId, 'mock-rea')
+    assert.equal(providerResult.complete, false)
+    await assert.rejects(() => engine.analyze('runtime-analysis', {}, { authorize }),
+      (error) => error.code === 'REA_PROVIDER_REQUIRED')
+    await assert.rejects(() => engine.analyze('triage', { path }, { authorize: async () => false }),
+      /authorization/)
+    health = false
+    await assert.rejects(() => engine.analyze('call-graph', {}, { authorize }),
+      (error) => error.code === 'REA_PROVIDER_UNAVAILABLE')
+    const tool = reaToolDefinition(new ReaEngine({ providers }))
+    const listed = await tool.execute({ action: 'capabilities' })
+    assert.equal(listed.ok, true)
+    assert.equal(listed.capabilities.length, 12)
+    const local = await tool.execute({ action: 'analyze', capability: 'triage', input: { path } })
+    assert.equal(local.ok, true)
+    assert.equal(local.source, 'local')
+    const unauthorized = await tool.execute({
+      action: 'analyze', capability: 'function-analysis', input: { path }, providerId: 'mock-rea',
+    })
+    assert.equal(unauthorized.ok, false)
+    assert.equal(unauthorized.error_code, 'REA_AUTHORIZATION_REQUIRED')
+    assert.equal((await tool.execute({ action: 'analyze', capability: 'not-real' })).error_code, 'INVALID_ARGUMENTS')
+    assert.equal(providers.unregister('mock-rea'), true)
+    assert.equal(engine.capabilities().find((entry) => entry.id === 'function-analysis').available, false)
+  } finally {
+    await rm(dir, { recursive: true, force: true })
+  }
 })

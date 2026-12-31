@@ -1,9 +1,11 @@
 import { DatabaseSync } from 'node:sqlite'
 import { randomUUID, createHash } from 'node:crypto'
+import { mkdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from 'node:fs'
+import { join, resolve } from 'node:path'
 import { createTaskState, transition } from './task.js'
 
 const hash = (bytes) => createHash('sha256').update(bytes).digest('hex')
-const DB_VERSION = 5
+const DB_VERSION = 7
 const APPROVALS_SCHEMA = `
   CREATE TABLE IF NOT EXISTS approvals (
     project_id TEXT NOT NULL REFERENCES projects(id),
@@ -20,6 +22,31 @@ const APPROVALS_SCHEMA = `
   CREATE INDEX IF NOT EXISTS approvals_expires ON approvals(project_id, expires_at);
   PRAGMA user_version = 5;
 `
+const KNOWLEDGE_SCHEMA = `
+  CREATE TABLE IF NOT EXISTS knowledge (
+    project_id TEXT NOT NULL REFERENCES projects(id),
+    id TEXT NOT NULL,
+    record TEXT NOT NULL,
+    created_at INTEGER NOT NULL,
+    updated_at INTEGER NOT NULL,
+    PRIMARY KEY(project_id, id)
+  );
+  CREATE VIRTUAL TABLE IF NOT EXISTS knowledge_search USING fts5(
+    project_id UNINDEXED, id UNINDEXED, title, content
+  );
+  PRAGMA user_version = 6;
+`
+const ARTIFACT_FILES_SCHEMA = `
+  CREATE TABLE IF NOT EXISTS artifact_files (
+    project_id TEXT NOT NULL REFERENCES projects(id),
+    hash TEXT NOT NULL,
+    path TEXT NOT NULL,
+    size INTEGER NOT NULL,
+    PRIMARY KEY(project_id, hash),
+    FOREIGN KEY(project_id, hash) REFERENCES artifacts(project_id, hash)
+  );
+  PRAGMA user_version = 7;
+`
 const FAILURE_STATES = new Set(['failed', 'timed_out', 'cancelled', 'rejected', 'blocked', 'needs_replan'])
 const requireText = (value, name) => {
   if (typeof value !== 'string' || !value.trim()) throw new TypeError(`${name} must be a nonempty string`)
@@ -34,15 +61,28 @@ const readyState = id => ['CREATED', 'VALIDATING', 'READY'].reduce((s, to) => mo
 
 /** Local durable state. Each state change and its event commit together. */
 export class ForgeStore {
-  constructor(filename) {
+  constructor(filename, options = {}) {
     this.db = new DatabaseSync(filename)
+    this.artifactDirectory = typeof options?.artifactDirectory === 'string' && options.artifactDirectory.trim() !== ''
+      ? resolve(options.artifactDirectory) : null
     this.db.exec('PRAGMA foreign_keys = ON; PRAGMA busy_timeout = 5000; PRAGMA journal_mode = WAL;')
     this.transaction(() => {
       const version = this.db.prepare('PRAGMA user_version').get().user_version
       if (version > DB_VERSION) throw new Error(`Unsupported database version ${version}`)
       if (version === DB_VERSION) return
+      if (version === 6) {
+        this.db.exec(ARTIFACT_FILES_SCHEMA)
+        return
+      }
+      if (version === 5) {
+        this.db.exec(KNOWLEDGE_SCHEMA)
+        this.db.exec(ARTIFACT_FILES_SCHEMA)
+        return
+      }
       if (version === 4) {
         this.db.exec(APPROVALS_SCHEMA)
+        this.db.exec(KNOWLEDGE_SCHEMA)
+        this.db.exec(ARTIFACT_FILES_SCHEMA)
         return
       }
       if (version === 0) this.db.exec(`
@@ -95,6 +135,8 @@ export class ForgeStore {
         PRAGMA user_version = 4;
       `)
       this.db.exec(APPROVALS_SCHEMA)
+      this.db.exec(KNOWLEDGE_SCHEMA)
+      this.db.exec(ARTIFACT_FILES_SCHEMA)
     })
   }
 
@@ -547,6 +589,9 @@ export class ForgeStore {
       if (success && Array.isArray(options?.collectedArtifacts) && options.collectedArtifacts.length > 0) {
         next = { ...next, collectedArtifacts: options.collectedArtifacts.map((item) => ({ ...item })) }
       }
+      if (success && typeof options?.artifactContractDigest === 'string') {
+        next = { ...next, artifactContractDigest: options.artifactContractDigest }
+      }
       if (!success) {
         next = {
           ...next,
@@ -571,6 +616,8 @@ export class ForgeStore {
         ...(success && options?.inputs ? { inputs: { ...options.inputs } } : {}),
         ...(success && Array.isArray(options?.collectedArtifacts) && options.collectedArtifacts.length > 0
           ? { collectedArtifacts: options.collectedArtifacts.map((item) => ({ ...item })) } : {}),
+        ...(success && typeof options?.artifactContractDigest === 'string'
+          ? { artifactContractDigest: options.artifactContractDigest } : {}),
       }, {
         fromState: 'RUNNING', toState: state.toUpperCase(), actor: options?.actor ?? 'runtime',
         reason: options?.reason ?? null, correlationId,
@@ -594,16 +641,14 @@ export class ForgeStore {
             ? item.mediaType.trim() : 'application/octet-stream'
           const artifactBytes = Buffer.from(item.content)
           const artifactHash = hash(artifactBytes)
-          this.db.prepare('INSERT OR IGNORE INTO artifacts(project_id,hash,media_type,content) VALUES(?,?,?,?)')
-            .run(project, artifactHash, artifactType, artifactBytes)
+          this.#insertArtifact(project, artifactHash, artifactType, artifactBytes)
           collected.push({
             ...(typeof item.name === 'string' && item.name.trim() !== '' ? { name: item.name.trim() } : {}),
             hash: artifactHash, mediaType: artifactType, size: artifactBytes.length,
           })
         }
       }
-      this.db.prepare('INSERT OR IGNORE INTO artifacts(project_id,hash,media_type,content) VALUES(?,?,?,?)')
-        .run(project, digest, mediaType, bytes)
+      this.#insertArtifact(project, digest, mediaType, bytes)
       this.#finish(project, id, token, true, digest, {
         ...options,
         ...(collected.length > 0 ? { collectedArtifacts: collected } : {}),
@@ -630,15 +675,17 @@ export class ForgeStore {
   /** Read only the direct, successful dependencies of a task in this project. */
   getDependencyResults(project, id) {
     if (!this.db.prepare('SELECT id FROM tasks WHERE project_id=? AND id=?').get(project, id)) throw new Error('Unknown task')
-    const rows = this.db.prepare(`SELECT p.id, e.payload, a.hash, a.media_type, a.content
+    const rows = this.db.prepare(`SELECT p.id, e.payload, a.hash, a.media_type
       FROM dependencies d JOIN tasks p ON p.id=d.dependency_id
       LEFT JOIN events e ON e.project_id=p.project_id AND e.type='task.finished'
         AND json_extract(e.payload,'$.id')=p.id AND json_extract(e.payload,'$.state')='succeeded'
       LEFT JOIN artifacts a ON a.project_id=p.project_id AND a.hash=json_extract(e.payload,'$.artifactHash')
       WHERE d.task_id=? AND p.project_id=? AND p.state='succeeded' ORDER BY p.rowid`).all(id, project)
     return rows.map(row => {
-      if (!row.hash || hash(row.content) !== row.hash) throw new Error('Dependency artifact missing or invalid')
-      return { taskId: row.id, hash: row.hash, mediaType: row.media_type, content: Buffer.from(row.content) }
+      if (!row.hash) throw new Error('Dependency artifact missing or invalid')
+      const artifact = this.getArtifact(project, row.hash)
+      if (!artifact) throw new Error('Dependency artifact missing or invalid')
+      return { taskId: row.id, hash: row.hash, mediaType: row.media_type, content: artifact.content }
     })
   }
 
@@ -825,12 +872,39 @@ export class ForgeStore {
     })
   }
 
+  #insertArtifact(project, digest, mediaType, bytes) {
+    if (this.db.prepare('SELECT 1 FROM artifacts WHERE project_id=? AND hash=?').get(project, digest)) return
+    let filePath = null
+    if (this.artifactDirectory !== null) {
+      mkdirSync(this.artifactDirectory, { recursive: true })
+      const target = join(this.artifactDirectory, digest)
+      let valid = false
+      try { valid = hash(readFileSync(target)) === digest } catch { /* missing */ }
+      if (!valid) {
+        const temporary = target + '.' + randomUUID() + '.tmp'
+        try {
+          writeFileSync(temporary, bytes)
+          renameSync(temporary, target)
+        } catch (error) {
+          try { unlinkSync(temporary) } catch { /* best-effort cleanup */ }
+          throw error
+        }
+      }
+      filePath = target
+    }
+    this.db.prepare('INSERT INTO artifacts(project_id,hash,media_type,content) VALUES(?,?,?,?)')
+      .run(project, digest, mediaType, filePath === null ? bytes : Buffer.alloc(0))
+    if (filePath !== null) {
+      this.db.prepare('INSERT OR REPLACE INTO artifact_files(project_id,hash,path,size) VALUES(?,?,?,?)')
+        .run(project, digest, filePath, bytes.length)
+    }
+  }
+
   putArtifact(project, content, mediaType = 'application/octet-stream', meta = {}) {
     requireText(mediaType, 'mediaType')
     const bytes = Buffer.from(content), digest = hash(bytes)
     return this.transaction(() => {
-      this.db.prepare('INSERT OR IGNORE INTO artifacts(project_id,hash,media_type,content) VALUES(?,?,?,?)')
-        .run(project, digest, mediaType, bytes)
+      this.#insertArtifact(project, digest, mediaType, bytes)
       this.event(project, 'artifact.registered', { hash: digest, size: bytes.length }, meta)
       return digest
     })
@@ -842,7 +916,17 @@ export class ForgeStore {
     const row = this.db.prepare('SELECT hash,media_type,content FROM artifacts WHERE project_id=? AND hash=?')
       .get(project, hashValue)
     if (row === undefined) return null
-    return { hash: row.hash, mediaType: row.media_type, content: Buffer.from(row.content) }
+    const file = this.db.prepare('SELECT path FROM artifact_files WHERE project_id=? AND hash=?').get(project, hashValue)
+    let content
+    if (file) {
+      try { content = readFileSync(file.path) } catch {
+        throw new Error('Artifact file is missing or unreadable: ' + hashValue)
+      }
+      if (hash(content) !== row.hash) throw new Error('Artifact file content hash mismatch: ' + hashValue)
+    } else {
+      content = Buffer.from(row.content)
+    }
+    return { hash: row.hash, mediaType: row.media_type, content }
   }
 
   /** Persist workflow metadata in the append-only event log (no schema change). */

@@ -10,8 +10,8 @@
 | 2 | 所有声明支持的安装路径至少一次干净环境验证 | ⬜ 未完整 | Windows 本机链接安装与 DSH 宿主验证通过；干净环境/多平台安装未全量验证 |
 | 3 | 核心端到端测试通过 | ✅ 宿主级通过 | DSH 0.4.0-rc.1/rc.2 宿主冒烟通过；DSH 0.4.1-alpha.1 真实 `SubagentRuntime` 跑通 REA 5/5（测试模型响应）；真实模型与外部分析服务未端到端验证 |
 | 4 | 依赖审计、许可证检查、Secret Scan | 🟡 部分 | 零运行依赖；CI 已运行 `scripts/secret-scan.mjs`；无第三方审计 |
-| 5 | 发布包可校验来源、版本与哈希 | ✅（无签名） | v1.2.0 生成 tgz、SHA-256 与 GitHub Release 资产摘要；**未做代码签名** |
-| 6 | CHANGELOG、升级说明、回滚说明、已知限制齐全 | 🟡 部分 | `docs/RELEASE_NOTES.md` + README 升级/限制/回滚说明；**无独立 CHANGELOG** |
+| 5 | 发布包可校验来源、版本与哈希 | ✅（无签名） | v1.6.0 生成 tgz、SHA-256 与 GitHub Release 资产摘要；**未做代码签名** |
+| 6 | CHANGELOG、升级说明、回滚说明、已知限制齐全 | 🟡 部分 | `docs/RELEASE_NOTES.md`（v1.6.0）+ README/本文件升级、回滚与限制说明；**无独立 CHANGELOG** |
 | 7 | 截图与演示来自真实运行 | ✅ | `docs/demo` 来自真实 stdout；无伪造截图 |
 
 ## 2. 发布步骤（§11.2）
@@ -38,7 +38,7 @@
 ## 4. 回滚
 
 - 本插件只有一个 bundle 与一行 patch：删除 profile 依赖并重启即可回滚。
-- 工作流数据保留在 `$DSH_HOME/forge/forge.db`（schema 版本 4）；回滚应用代码不改变该数据库结构，可先备份后按需移除。
+- 工作流数据保留在 `$DSH_HOME/forge/forge.db`（v1.6.0 为 schema v7，含 approvals/knowledge/artifact_files）；回滚应用代码前先备份数据库。旧版代码遇到更高 schema 会拒绝打开，回滚需恢复兼容数据库快照或保留新库；外置产物在 `workspaceRoot/artifacts` 或 `<db 目录>/forge-data/artifacts`，回滚不会自动删除。
 - 回滚不会删除产品包管理的审计文件（`audit/*.jsonl`）。
 
 ## 5. 已知限制
@@ -47,5 +47,8 @@
 - 不内置 Ghidra/JADX/Frida/Playwright 等外部应用适配器；默认由 DSH 原生托管子智能体执行，外部 Adapter 由宿主按 `role` 注册。
 - 旧 `forge` 契约工具使用进程内状态；编排工作流使用 SQLite（`$DSH_HOME/forge/forge.db`）持久化。
 - 报告只支持 JSON / Markdown。
+- 资源额度与项目写锁是进程内机制，不是跨进程锁或 OS 沙箱。
+- REA 的 Function Analysis/Xrefs(Callers/Callees)/Call Graph/Deep Coverage/Feature Trace/Runtime Analysis 必须由宿主注册健康提供器；未注册时明确失败。
+- JSON Schema 执行面是受支持子集；向量检索需宿主 embedding Provider；UI 是离线只读 HTML 仪表盘。
 - DSH 原生子智能体的工具来自当前 DSH 预设，尚未强制 worker 工具白名单；取消可能落为 `PAUSED`，完整失败传播/重试属 P1 后续。
-- 真实模型、外部分析服务、干净环境安装矩阵与第三方安全审计仍需单独验收。
+- 真实模型、外部 REA 分析服务、目标机器 Docker、跨进程锁、干净环境安装矩阵与第三方安全审计仍需单独验收。

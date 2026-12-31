@@ -1,4 +1,23 @@
 import { randomUUID } from 'node:crypto'
+import { validateJsonSchema } from './schema-validate.js'
+
+const schemaObject = (value) => value !== null && typeof value === 'object' && !Array.isArray(value)
+
+function validateInputWith(op, value) {
+  if (op.validateInput) {
+    if (op.validateInput(value) !== true) return false
+  }
+  if (op.inputSchema !== undefined && !validateJsonSchema(op.inputSchema, value).ok) return false
+  return true
+}
+
+function validateOutputWith(op, value) {
+  if (op.validateOutput) {
+    if (op.validateOutput(value) !== true) return false
+  }
+  if (op.outputSchema !== undefined && !validateJsonSchema(op.outputSchema, value).ok) return false
+  return true
+}
 
 function jsonSnapshot(value, maxBytes) {
   const text = JSON.stringify(value)
@@ -38,7 +57,14 @@ export class ToolExecutor {
     const entries = new Map()
     for (const [name, op] of Object.entries(operations)) {
       if (!/^[a-z][a-z0-9-]*$/.test(name) || typeof op?.execute !== 'function' ||
-          typeof op.validateInput !== 'function' || typeof op.validateOutput !== 'function') throw new Error('Invalid operation')
+          (op.inputSchema !== undefined && !schemaObject(op.inputSchema)) ||
+          (op.outputSchema !== undefined && !schemaObject(op.outputSchema)) ||
+          (op.validateInput !== undefined && typeof op.validateInput !== 'function') ||
+          (op.validateOutput !== undefined && typeof op.validateOutput !== 'function') ||
+          (typeof op.validateInput !== 'function' && op.inputSchema === undefined) ||
+          (typeof op.validateOutput !== 'function' && op.outputSchema === undefined)) {
+        throw new Error('Invalid operation')
+      }
       entries.set(name, { ...op })
     }
     if (!entries.size) throw new Error('Adapter operations required')
@@ -62,7 +88,7 @@ export class ToolExecutor {
     const provider = this.#providers.get(id), op = provider?.entries.get(operation)
     if (!op || !Number.isSafeInteger(timeoutMs) || timeoutMs < 1 || timeoutMs > 3600000) throw new Error('Invalid tool request')
     const snapshot = jsonSnapshot(input, 1024 * 1024)
-    if (signal?.aborted || await op.validateInput(snapshot) !== true ||
+    if (signal?.aborted || await validateInputWith(op, snapshot) !== true ||
         await this.#authorize({ id, operation, input: snapshot, scope }) !== true ||
         this.#providers.get(id) !== provider) throw new Error('Tool request denied')
     if (!await checkHealth(provider) || this.#providers.get(id) !== provider) throw new Error('Adapter unavailable')
@@ -83,7 +109,7 @@ export class ToolExecutor {
       const work = Promise.resolve().then(() => op.execute(snapshot, { scope, signal: active }))
         .finally(() => { provider.running-- })
       const output = jsonSnapshot(await Promise.race([work, aborted]), 8 * 1024 * 1024)
-      if (await op.validateOutput(output) !== true) throw new Error('Invalid tool output')
+      if (await validateOutputWith(op, output) !== true) throw new Error('Invalid tool output')
       await this.#audit({ runId, id, operation, event: 'succeeded' })
       return output
     } catch (error) {

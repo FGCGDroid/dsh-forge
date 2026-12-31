@@ -14,7 +14,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
 import {
-  BUILTIN_CRAFT_TOOL_NAMES, ORCHESTRATION_TOOL_NAMES, PRESET_ID, TOOL_NAME, apply, describe,
+  AUX_TOOL_NAMES, BUILTIN_CRAFT_TOOL_NAMES, ORCHESTRATION_TOOL_NAMES, PRESET_ID, TOOL_NAME, apply, describe,
 } from '../../index.js'
 
 /** 最小 ctx 桩：记录 provide / tools.register / effect / logger 调用 */
@@ -50,9 +50,9 @@ test('apply() 注册 forge、统一 Runtime 编排工具与内置 Craft 引擎�
   const { ctx, calls } = fakeCtx()
   apply(ctx)
 
-  assert.equal(calls.registered.length, 1 + ORCHESTRATION_TOOL_NAMES.length + BUILTIN_CRAFT_TOOL_NAMES.length)
+  assert.equal(calls.registered.length, 1 + ORCHESTRATION_TOOL_NAMES.length + AUX_TOOL_NAMES.length + BUILTIN_CRAFT_TOOL_NAMES.length)
   assert.deepEqual(calls.registered.map((tool) => tool.name),
-    [TOOL_NAME, ...ORCHESTRATION_TOOL_NAMES, ...BUILTIN_CRAFT_TOOL_NAMES])
+    [TOOL_NAME, ...ORCHESTRATION_TOOL_NAMES, ...AUX_TOOL_NAMES, ...BUILTIN_CRAFT_TOOL_NAMES])
   const tool = calls.registered[0]
   assert.equal(tool.name, TOOL_NAME)
   assert.equal(tool.parameters.required[0], 'action')
@@ -67,7 +67,7 @@ test('apply() 注册 forge、统一 Runtime 编排工具与内置 Craft 引擎�
 test('内置 Craft 引擎可关闭，且 forge_craft_* 工具真正可执行', async () => {
   const { ctx, calls } = fakeCtx()
   apply(ctx, { builtinCraftTools: false })
-  assert.equal(calls.registered.length, 1 + ORCHESTRATION_TOOL_NAMES.length)
+  assert.equal(calls.registered.length, 1 + ORCHESTRATION_TOOL_NAMES.length + AUX_TOOL_NAMES.length)
   assert.equal(calls.registered.some((tool) => tool.name.startsWith('forge_craft_')), false)
 
   const { ctx: ctx2, calls: calls2 } = fakeCtx()
@@ -140,5 +140,5 @@ test('describe() 与实际注册的能力一致', () => {
   assert.equal(info.preset, PRESET_ID)
   assert.match(info.note, /DSH 原生子智能体/)
   assert.match(info.note, /不内置或自动启动外部应用/)
-  assert.deepEqual(info.tools, [TOOL_NAME, ...ORCHESTRATION_TOOL_NAMES])
+  assert.deepEqual(info.tools, [TOOL_NAME, ...ORCHESTRATION_TOOL_NAMES, ...AUX_TOOL_NAMES])
 })

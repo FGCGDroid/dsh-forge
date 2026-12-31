@@ -56,6 +56,8 @@ const readyFacts = () => ({
   found: { craft: true, spec: true, evidence: true, capture: true, checks: true },
   claims: 5,
   captures: 3,
+  craftMode: 'clean-room',
+  malformedEvidenceLines: [],
   appFiles: 2,
 })
 
@@ -72,9 +74,9 @@ const fullInput = () => ({
 
 // ── 结构 ──────────────────────────────────────────────────
 
-test('七个阶段顺序固定', () => {
+test('流水线阶段顺序与 FORGE 2.0 §5 对齐且固定', () => {
   assert.deepEqual(STAGES.map((stage) => stage.id), [
-    'requirements', 'spec', 'plan', 'study', 'build', 'check', 'converge',
+    'requirements', 'mode', 'study', 'capture', 'spec', 'plan', 'gates', 'build', 'check', 'review', 'deliver',
   ])
   for (const stage of STAGES) {
     assert.ok(stage.title.length > 0)
@@ -83,7 +85,7 @@ test('七个阶段顺序固定', () => {
   }
 })
 
-test('全空输入 → 七阶段大部分 blocked，且每条都有补救办法', () => {
+test('全空输入 → 大部分阶段 blocked，且每条都有补救办法', () => {
   const result = evaluatePipeline({})
   assert.equal(result.allDone, false)
   assert.ok(result.counts.blocked >= 4, JSON.stringify(result.counts))
@@ -108,11 +110,11 @@ test('全部就绪 → allDone，且 next 为 null', () => {
 
 test('next 指向第一个未完成阶段', () => {
   const input = fullInput()
-  // 撤掉评审 → check 阶段应变成 ready
+  // 撤掉评审 → check 已通过，next 指向 review
   input.review = null
   const result = evaluatePipeline(input)
   assert.equal(result.allDone, false)
-  assert.equal(result.next.id, 'check')
+  assert.equal(result.next.id, 'review')
   assert.equal(result.next.engine, 'craft_review')
 })
 
@@ -161,15 +163,19 @@ test('取证：capture 或 evidence 为 0 → blocked，并点明缺哪个', () 
 
   const noEvidence = fullInput()
   noEvidence.facts = { ...readyFacts(), claims: 0 }
-  const stageB = evaluatePipeline(noEvidence).stages.find((item) => item.id === 'study')
+  const stageB = evaluatePipeline(noEvidence).stages.find((item) => item.id === 'capture')
   assert.equal(stageB.status, 'blocked')
   assert.match(stageB.blockers[0].reason, /evidence/)
 })
 
 test('取证阶段完成时带上数量备注', () => {
-  const stage = evaluatePipeline(fullInput()).stages.find((item) => item.id === 'study')
-  assert.equal(stage.status, 'done')
-  assert.match(stage.notes[0], /capture 3 个；evidence 5 条/)
+  const result = evaluatePipeline(fullInput())
+  const study = result.stages.find((item) => item.id === 'study')
+  const capture = result.stages.find((item) => item.id === 'capture')
+  assert.equal(study.status, 'done')
+  assert.match(study.notes[0], /capture 3 个/)
+  assert.equal(capture.status, 'done')
+  assert.match(capture.notes[0], /evidence 5 条/)
 })
 
 test('构建：app/ 为空 → ready（可以开工），并提醒先开检查点', () => {
@@ -186,10 +192,10 @@ test('构建：上游未就绪 → blocked（级联）', () => {
   const stage = evaluatePipeline(input).stages.find((item) => item.id === 'build')
   assert.equal(stage.status, 'blocked')
   assert.match(stage.blockers[0].reason, /需要先完成/)
-  assert.match(stage.blockers[0].reason, /执行计划|上游/)
+  assert.match(stage.blockers[0].reason, /计划|上游/)
 })
 
-test('检查：没测试结论 → blocked；有测试没评审 → ready', () => {
+test('检查与评审：没测试结论 → check blocked；有测试没评审 → review ready', () => {
   const noTests = fullInput()
   noTests.testsRun = null
   const stageA = evaluatePipeline(noTests).stages.find((item) => item.id === 'check')
@@ -198,37 +204,38 @@ test('检查：没测试结论 → blocked；有测试没评审 → ready', () =
 
   const noReview = fullInput()
   noReview.review = null
-  const stageB = evaluatePipeline(noReview).stages.find((item) => item.id === 'check')
+  assert.equal(evaluatePipeline(noReview).stages.find((item) => item.id === 'check').status, 'done')
+  const stageB = evaluatePipeline(noReview).stages.find((item) => item.id === 'review')
   assert.equal(stageB.status, 'ready')
   assert.match(stageB.blockers[0].remedy, /craft_review/)
 })
 
-test('检查：评审有 fail → blocked', () => {
+test('评审：有 fail → review blocked', () => {
   const input = fullInput()
   input.review = { ok: false, counts: { pass: 6, warn: 1, fail: 1, unknown: 0 } }
-  const stage = evaluatePipeline(input).stages.find((item) => item.id === 'check')
+  const stage = evaluatePipeline(input).stages.find((item) => item.id === 'review')
   assert.equal(stage.status, 'blocked')
   assert.match(stage.blockers[0].reason, /1 项失败/)
 })
 
-test('检查：通过但仍标注 unknown 需人工确认', () => {
+test('评审：通过但仍标注 unknown 需人工确认', () => {
   const input = fullInput()
   input.review = { ok: true, counts: { pass: 5, warn: 1, fail: 0, unknown: 2 } }
-  const stage = evaluatePipeline(input).stages.find((item) => item.id === 'check')
+  const stage = evaluatePipeline(input).stages.find((item) => item.id === 'review')
   assert.equal(stage.status, 'done')
   assert.match(stage.notes[0], /unknown 2 项需人工确认/)
 })
 
-test('收敛：没有 G1–G5 门禁结论 → blocked；门禁结论失败 → blocked', () => {
+test('G1–G5 门禁：没有结论 → blocked；结论失败 → blocked', () => {
   const noGate = fullInput()
   noGate.gate = null
-  const stageA = evaluatePipeline(noGate).stages.find((item) => item.id === 'converge')
+  const stageA = evaluatePipeline(noGate).stages.find((item) => item.id === 'gates')
   assert.equal(stageA.status, 'blocked')
   assert.match(stageA.blockers[0].remedy, /craft_gate/)
 
   const gateFailed = fullInput()
   gateFailed.gate = { passed: false, failed: ['G5'] }
-  const stageB = evaluatePipeline(gateFailed).stages.find((item) => item.id === 'converge')
+  const stageB = evaluatePipeline(gateFailed).stages.find((item) => item.id === 'gates')
   assert.equal(stageB.status, 'blocked')
   assert.match(stageB.blockers[0].reason, /G5/)
 })

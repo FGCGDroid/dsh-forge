@@ -1,5 +1,12 @@
 import { randomUUID } from 'node:crypto'
 import { withTimeout } from '../security/limits.js'
+import { validateJsonSchema } from './schema-validate.js'
+
+const schemaObject = (value) => value !== null && typeof value === 'object' && !Array.isArray(value)
+const checkInput = (op, input) => (op.validateInput ? op.validateInput(input) === true : true) &&
+  (op.inputSchema === undefined || validateJsonSchema(op.inputSchema, input).ok)
+const checkOutput = (op, output) => (op.validateOutput ? op.validateOutput(output) === true : true) &&
+  (op.outputSchema === undefined || validateJsonSchema(op.outputSchema, output).ok)
 
 /**
  * Bridge explicitly configured REA operations through the calling Agent's
@@ -14,8 +21,15 @@ export function createDshReaProvider({ tools, agent, operations, authorize, time
   for (const op of operations) {
     if (!op || typeof op.capability !== 'string' || !op.capability ||
         typeof op.tool !== 'string' || !op.tool.startsWith('mcp__rea__') ||
-        byCapability.has(op.capability) || typeof op.validateInput !== 'function' ||
-        typeof op.validateOutput !== 'function') throw new Error('Invalid REA operation')
+        byCapability.has(op.capability) ||
+        (op.inputSchema !== undefined && !schemaObject(op.inputSchema)) ||
+        (op.outputSchema !== undefined && !schemaObject(op.outputSchema)) ||
+        (op.validateInput !== undefined && typeof op.validateInput !== 'function') ||
+        (op.validateOutput !== undefined && typeof op.validateOutput !== 'function') ||
+        (typeof op.validateInput !== 'function' && op.inputSchema === undefined) ||
+        (typeof op.validateOutput !== 'function' && op.outputSchema === undefined)) {
+      throw new Error('Invalid REA operation')
+    }
     byCapability.set(op.capability, op)
   }
   return {
@@ -26,7 +40,7 @@ export function createDshReaProvider({ tools, agent, operations, authorize, time
     },
     async analyze(capability, input, { signal } = {}) {
       const op = byCapability.get(capability)
-      if (!op || await op.validateInput(input) !== true) throw new Error('Invalid REA input')
+      if (!op || !(await checkInput(op, input))) throw new Error('Invalid REA input')
       if (await authorize({ capability, tool: op.tool, input, agent }) !== true) throw new Error('REA operation denied')
       if (!tools.get(op.tool, agent)) throw new Error('REA tool unavailable in agent scope')
       if (signal?.aborted) throw new Error('REA operation aborted')
@@ -41,7 +55,7 @@ export function createDshReaProvider({ tools, agent, operations, authorize, time
         if (!result || result.isError !== false) throw new Error('REA tool execution failed')
         const output = result.value
         if (activeSignal.aborted) throw new Error('REA operation aborted')
-        if (await op.validateOutput(output) !== true) throw new Error('Invalid REA output')
+        if (!(await checkOutput(op, output))) throw new Error('Invalid REA output')
         return output
       }, { timeoutMs, label: op.tool })
     },

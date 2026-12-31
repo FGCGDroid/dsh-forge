@@ -399,12 +399,12 @@ async function countFiles(dir, limit = 500) {
   return total
 }
 
-/** 流水线状态机（八引擎串联）：只读评估，不推进阶段、不改工程文件 */
+/** 流水线状态机（FORGE 2.0 §5 阶段）：只读评估，不推进阶段、不改工程文件 */
 export function pipelineToolDefinition() {
   return {
     name: 'craft_run',
     description:
-      '流水线总览（八引擎串联）：按顺序评估 七个阶段（需求/规格/计划/取证/构建/检查/收敛），'
+      '流水线总览（FORGE 2.0 §5）：按顺序评估 requirements/mode/study/capture/spec/plan/gates/build/check/review/deliver 阶段，'
       + '给出每个阶段 done/ready/blocked、缺什么、以及**下一步该用哪个引擎**。'
       + '阶段完成与否**看盘上事实**（spec.md / capture/ / evidence.jsonl / app/），不看声称。'
       + '**严格顺序**：上游未完成时下游一律 blocked（不允许跳步）。'
@@ -418,7 +418,7 @@ export function pipelineToolDefinition() {
           description: 'status 只评估（默认）；advance 在满足条件时把阶段写回 craft.json.stage（需 confirmWrite:true）。',
         },
         path: { type: 'string', description: 'craft 工程根目录，默认当前工作目录。' },
-        stage: { type: 'string', description: 'advance 的目标阶段 id：requirements/spec/plan/study/build/check/converge。' },
+        stage: { type: 'string', description: 'advance 的目标阶段 id：requirements/mode/study/capture/spec/plan/gates/build/check/review/deliver。' },
         confirmWrite: { type: 'boolean', description: 'advance 必须显式置 true 才会写 craft.json。' },
         requirements: { type: 'object', additionalProperties: true, description: '结构化需求（§29 通过的对象）。' },
         plan: { type: 'object', additionalProperties: true, description: '执行计划（§31 通过的对象）。' },
@@ -464,6 +464,8 @@ export function pipelineToolDefinition() {
           found: info.facts.found,
           claims: info.facts.claims,
           captures: info.facts.captures,
+          craftMode: info.facts.craftMode,
+          malformedEvidenceLines: info.facts.malformedEvidenceLines,
           appFiles,
         },
         requirements: args?.requirements,

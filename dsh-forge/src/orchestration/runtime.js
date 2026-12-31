@@ -1,5 +1,8 @@
 import { decide } from '../security/policy.js'
 import { createHash } from 'node:crypto'
+import { createArtifactContract } from '../core/artifact-contract.js'
+import { validateJsonSchema } from '../adapters/schema-validate.js'
+import { DEFAULT_WRITE_STAGES } from '../security/resources.js'
 
 /** Stable digest of the task parameters an execution approval is bound to. */
 export function approvalTaskDigest(task) {
@@ -35,7 +38,13 @@ export class AdapterRegistry {
   #adapters = new Map()
   register(name, adapter) {
     if (typeof name !== 'string' || !name || this.#adapters.has(name) ||
-        typeof adapter?.execute !== 'function' || typeof adapter?.verify !== 'function') {
+        typeof adapter?.execute !== 'function' || typeof adapter?.verify !== 'function' ||
+        (adapter.inputSchema !== undefined &&
+          (adapter.inputSchema === null || typeof adapter.inputSchema !== 'object' || Array.isArray(adapter.inputSchema))) ||
+        (adapter.outputSchema !== undefined &&
+          (adapter.outputSchema === null || typeof adapter.outputSchema !== 'object' || Array.isArray(adapter.outputSchema))) ||
+        (adapter.validateInput !== undefined && typeof adapter.validateInput !== 'function') ||
+        (adapter.validateOutput !== undefined && typeof adapter.validateOutput !== 'function')) {
       throw new Error('Invalid or duplicate adapter')
     }
     this.#adapters.set(name, adapter)
@@ -97,6 +106,36 @@ export class AdapterRegistry {
 
 const errorText = (error) => error instanceof Error ? error.message : String(error)
 const withCode = (message, code) => Object.assign(new Error(message), { code })
+
+async function validateAdapterInput(adapter, task, signal, executionContext) {
+  if (adapter.inputSchema !== undefined) {
+    const verdict = validateJsonSchema(adapter.inputSchema, task)
+    if (!verdict.ok) {
+      throw withCode(`Adapter input schema validation failed: ${verdict.errors.slice(0, 3).join('; ')}`, 'validation')
+    }
+  }
+  if (typeof adapter.validateInput === 'function') {
+    let verdict
+    try { verdict = await adapter.validateInput(task, { signal, ...executionContext }) }
+    catch { verdict = false }
+    if (verdict !== true) throw withCode('Adapter input validation failed', 'validation')
+  }
+}
+
+async function validateAdapterOutput(adapter, output, task, signal, executionContext) {
+  if (adapter.outputSchema !== undefined) {
+    const verdict = validateJsonSchema(adapter.outputSchema, output)
+    if (!verdict.ok) {
+      throw withCode(`Adapter output schema validation failed: ${verdict.errors.slice(0, 3).join('; ')}`, 'validation')
+    }
+  }
+  if (typeof adapter.validateOutput === 'function') {
+    let verdict
+    try { verdict = await adapter.validateOutput(output, task, { signal, ...executionContext }) }
+    catch { verdict = false }
+    if (verdict !== true) throw withCode('Adapter output validation failed', 'validation')
+  }
+}
 
 function errorClassOf(error) {
   const code = typeof error?.code === 'string' ? error.code.toLowerCase() : ''
@@ -169,7 +208,8 @@ function raceAbort(work, signal) {
 export async function runReadyTasks({ store, project, registry, selectAdapter, authorize, concurrency = 2,
   timeoutMs = 55000, signal, taskIds, maxExecutions = 1000, maxAttempts = 1, shouldRetry, context,
   prepareTask, cancelGraceMs = 2000, independentVerify, retryDelayMs = defaultRetryDelay,
-  requestCorrelationId = null }) {
+  requestCorrelationId = null, scheduler = null, workspaceLocks = null,
+  writeStages = DEFAULT_WRITE_STAGES }) {
   if (!Number.isInteger(concurrency) || concurrency < 1 || concurrency > 32) throw new Error('Invalid concurrency')
   if (!Number.isSafeInteger(timeoutMs) || timeoutMs < 1 || timeoutMs > 3600000) throw new Error('Invalid timeout')
   if (typeof authorize !== 'function') throw new Error('An authorization function is required')
@@ -184,6 +224,16 @@ export async function runReadyTasks({ store, project, registry, selectAdapter, a
       (Number.isSafeInteger(retryDelayMs) && retryDelayMs >= 0 && retryDelayMs <= 300000))) {
     throw new Error('retryDelayMs must be a function or an integer between 0 and 300000')
   }
+  if (scheduler !== null && typeof scheduler?.acquire !== 'function') {
+    throw new Error('scheduler must expose acquire()')
+  }
+  if (workspaceLocks !== null && typeof workspaceLocks?.acquire !== 'function') {
+    throw new Error('workspaceLocks must expose acquire()')
+  }
+  if (!Array.isArray(writeStages) || writeStages.some((stage) => typeof stage !== 'string' || !stage.trim())) {
+    throw new Error('writeStages must be an array of stage names')
+  }
+  const writeStageSet = new Set(writeStages.map((stage) => stage.trim()))
   const results = []
   let executions = 0
   async function worker() {
@@ -237,14 +287,27 @@ export async function runReadyTasks({ store, project, registry, selectAdapter, a
       let inputBinding = null
       let collectedArtifacts = null
       let adapterCapabilities = null
+      let resourceLease = null
+      let writeLease = null
       try {
+        if (scheduler !== null) {
+          resourceLease = await scheduler.acquire(project, { signal: controller.signal })
+        }
         const adapterTask = typeof prepareTask === 'function'
           ? await raceAbort(() => prepareTask(task), controller.signal) : task
+        if (workspaceLocks !== null && writeStageSet.has(adapterTask?.stage)) {
+          writeLease = await workspaceLocks.acquire(project, { signal: controller.signal })
+        }
         inputBinding = {
           ...(typeof adapterTask.evidenceBindingDigest === 'string'
             ? { evidenceBindingDigest: adapterTask.evidenceBindingDigest } : {}),
           ...(adapterTask.specRef ? { specRef: adapterTask.specRef } : {}),
           ...(Number.isSafeInteger(adapterTask.planRevision) ? { planRevision: adapterTask.planRevision } : {}),
+          ...(typeof adapterTask.buildContractHash === 'string'
+            ? { buildContractHash: adapterTask.buildContractHash } : {}),
+          ...(Array.isArray(adapterTask.evidenceIds)
+            ? { evidenceIds: adapterTask.evidenceIds.filter((id) => typeof id === 'string' && id.trim()).map((id) => id.trim()) }
+            : {}),
         }
         const adapterName = selectAdapter(adapterTask)
         adapter = registry.get(adapterName)
@@ -258,6 +321,11 @@ export async function runReadyTasks({ store, project, registry, selectAdapter, a
             throw withCode('Adapter health check failed', 'ADAPTER_UNAVAILABLE')
           }
         }
+        await raceAbort(
+          () => validateAdapterInput(adapter, adapterTask, controller.signal,
+            { task: adapterTask, execution, context: { ...(context ?? {}), execution } }),
+          controller.signal,
+        )
         if (await raceAbort(
           () => authorize({ project, task: adapterTask, adapterName, execution }), controller.signal,
         ) !== true) {
@@ -271,6 +339,8 @@ export async function runReadyTasks({ store, project, registry, selectAdapter, a
             context: { ...(context ?? {}), execution },
             execution,
           })
+          await validateAdapterOutput(adapter, output, adapterTask, controller.signal,
+            { task: adapterTask, execution, context: { ...(context ?? {}), execution } })
           const verdict = await adapter.verify(output, adapterTask, {
             signal: controller.signal,
             context: { ...(context ?? {}), execution },
@@ -311,17 +381,32 @@ export async function runReadyTasks({ store, project, registry, selectAdapter, a
         }
         const output = await raceAbort(execute, controller.signal)
         if (controller.signal.aborted) throw controller.signal.reason
-        const artifactContent = Object.keys(inputBinding).length > 0
-          ? JSON.stringify({
+        let artifactContent, artifactContract = null
+        if (Object.keys(inputBinding).length > 0) {
+          artifactContract = createArtifactContract({
+            workflowId: typeof adapterTask.workflowId === 'string' && adapterTask.workflowId.trim() !== ''
+              ? adapterTask.workflowId : (typeof context?.workflowId === 'string' ? context.workflowId : project),
+            projectId: project,
+            task: adapterTask,
+            adapterName,
+            inputs: inputBinding,
+            output,
+            collectedArtifacts: collectedArtifacts ?? [],
+            verification,
+          })
+          artifactContent = JSON.stringify({
               schema_version: '1.0', kind: 'forge.task.output',
               ...(typeof execution.correlationId === 'string' ? { correlationId: execution.correlationId } : {}),
-              inputs: inputBinding, output,
+              inputs: inputBinding, artifact_contract: artifactContract, output,
             })
-          : JSON.stringify(output)
+        } else {
+          artifactContent = JSON.stringify(output)
+        }
         const hash = store.complete(project, task.id, task.token, artifactContent, 'application/json', {
           verification,
           executionId: execution.executionId,
           ...(Object.keys(inputBinding).length > 0 ? { inputs: inputBinding } : {}),
+          ...(artifactContract !== null ? { artifactContractDigest: artifactContract.digest } : {}),
           ...(collectedArtifacts !== null ? { additionalArtifacts: collectedArtifacts } : {}),
         })
         results.push({ id: task.id, state: 'succeeded', hash, verified: verification?.independent === true })
@@ -396,6 +481,8 @@ export async function runReadyTasks({ store, project, registry, selectAdapter, a
           results.push({ id: task.id, state: 'uncommitted', error: errorText(transitionError) })
         }
       } finally {
+        if (writeLease !== null) writeLease.release()
+        if (resourceLease !== null) resourceLease.release()
         clearTimeout(timer)
         clearInterval(heartbeat)
         signal?.removeEventListener('abort', forwardAbort)

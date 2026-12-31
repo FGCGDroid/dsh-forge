@@ -1,4 +1,4 @@
-﻿/**
+/**
  * §32 依赖关系识别 + craft_run action=advance（阶段写回）的测试。
  *
  * 两条重点：
@@ -224,7 +224,7 @@ test('advance：不许跳步（上游未完成时拒绝）', async () => {
 })
 
 test('advance：条件满足时写回 stage，且保留其它字段', async () => {
-  const root = await makeProject()
+  const root = await makeProject({ capture: true, evidence: true })
   try {
     const definition = pipelineToolDefinition()
     // requirements 阶段的条件是"提供了通过校验的需求"

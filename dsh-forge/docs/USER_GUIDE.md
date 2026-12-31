@@ -5,9 +5,10 @@
 `dsh-forge` 是 **Forge 2.0 对齐中的单体核心 + 多 Agent 执行 + 内置 Craft 引擎 + REA 本地能力 + 统一编排与共享证据/安全底座**。
 
 - **内置 Craft 引擎**：需求/规格/计划/编辑/测试/评审/证据/模式/G1–G5/检查点/任务/流水线，作为 `forge_craft_*` 工具默认可用，不要求安装外部 Craft 插件。
-- **REA 本地能力**：triage、结构元数据、版本比较、许可证声明、HAR 摘要等（详见边界；完整 REA 能力仍依赖实际提供器）。
+- **REA 能力矩阵**：12 个能力域；triage、static、版本比较、许可证声明、HAR 摘要与 evidence-report 为本地有界实现，Function Analysis、Xrefs/Callers/Callees、Call Graph、Deep Coverage、Feature Trace、Runtime Analysis 通过 `forge_rea` 的提供器路由访问（未注册时明确失败）。
 - **统一编排**：`forge_plan / run / status / approve / cancel / report / evidence`，默认由 DSH 托管子智能体执行，SQLite 持久化并支持审批持久化、checkpoint 恢复、请求关联。
 - **可选外部产品**：`dsh-rea-workbench` / `dsh-craft-anything-mode` 仍可安装作为增强或旧入口，但不是 Forge 的硬依赖。
+- **知识与 UI**：`forge_knowledge` 操作 SQLite Knowledge/FTS5；`forge_ui` 渲染无脚本离线只读 HTML 仪表盘。
 
 ## 2. 安装
 
@@ -53,9 +54,9 @@ pnpm add link:<本目录绝对路径>
 
 1. `forge_craft_task action=project-init` 建工程（或已有 `craft.json`）。
 2. `forge_craft_mode action=lock mode=clean-room`（或 `deep`，需 `authorize:true` + `reason`）。
-3. 需求 → 规格 → 计划 → 观测证据 → 构建 → 检查 → 收敛。
+3. 流水线按 requirements → mode → study → capture → spec → plan → gates → build → check → review → deliver 评估。
 4. `forge_craft_gate` 只读评估 G1–G5；全部通过后 `forge_craft_checkpoint action=record` 标记测试通过。
-5. `forge_craft_run` 的收敛阶段会自动运行门禁；缺失/失败都会 blocked。
+5. `forge_craft_run` 的 gates 阶段会自动运行门禁；缺失/失败都会 blocked。
 
 `craft_gate` 依据 `craft.json`、`spec.md`、`investigation/evidence.jsonl`、`capture/`、`checks/` 的磁盘事实；缺失、损坏或无法判定不算通过。`craft_spec write` 要求模式已锁、经过策略判定，并拒绝越界、受保护文件与只读目标目录写入。详见 `docs/ARCHITECTURE.md` 与 `docs/FORGE_2_ACCEPTANCE.md`。
 
@@ -64,8 +65,22 @@ pnpm add link:<本目录绝对路径>
 - 证据：`forge_evidence` 支持 `append / list / search / retrieve / verify / revisions / import-craft`。`retrieve` 按精确字段→标签→全文→关系图→可选向量 Provider 分层；未配置向量时明确降级。
 - 证据需求：`forge_plan` 的 `requiredEvidence` 声明；证据不足进入 `needs_replan`，绑定证据变化/过期进入 `SPEC_STALE`；用 `replanOf + replanReason` 创建新 revision。
 - 审批：`forge_approve` 签发的审批写入 SQLite（仅存 nonce 哈希），执行时事务消费一次，服务重启后未消费审批仍可用，已消费/过期不可重放。
-- 请求关联：工作流 `correlationId` 写入计划、任务、执行、产物、事件与报告，单次调用响应带 `requestCorrelationId`；任务输出 artifact 带 `inputs.evidenceBindingDigest / specRef / planRevision` 与 `output`。
-- 工作区：配置 `workspaceRoot` 后 `forge_plan` 初始化 `forge-data/projects/<id>/` 目录树与 `project.json`；`ProjectWorkspace` 提供 `original/` 只读、路径沙箱与原子写入。未配置时保持原有 SQLite 行为。
+- 请求关联：工作流 `correlationId` 写入计划、任务、执行、产物、事件与报告，单次调用响应带 `requestCorrelationId`；存在绑定的任务输出带 `inputs.evidenceBindingDigest / evidenceIds / specRef / planRevision / buildContractHash` 与 `artifact_contract`（生产器、输入、输出/产物哈希、验证、Craft 合同与 digest）。
+- 工作区：配置 `workspaceRoot` 后 `forge_plan` 初始化 `projects/<id>/` 目录树与 `project.json`；`ProjectWorkspace` 提供 `original/` 只读、路径沙箱与原子写入。Craft 计划的 `build/check/review/deliver` 在首次准备时生成构建合同并注入 `BuildWorkspace`。
+- 产物外置：ForgeService 默认把任务/检查点等产物内容写入 `workspaceRoot/artifacts` 或 `<db 目录>/forge-data/artifacts`，SQLite 只保留引用；读取时校验 SHA-256。直接 `new ForgeStore(path)` 且未传 `artifactDirectory` 时仍写入旧 BLOB。
+- 资源与风险：`maxConcurrentTasks/maxProjectTasks` 控制进程内并发额度，写阶段按项目串行；策略 L0–L5 显式映射，可用 `maxRiskLevel` 限制。
+
+### Knowledge、UI 与 REA 工具
+
+```jsonc
+{ "action": "append", "projectId": "P", "knowledge": { "schema_version": "1.0", "id": "k1", "kind": "fact", "title": "结构", "content": "...", "created_at": "..." } }
+{ "action": "retrieve", "projectId": "P", "query": "结构" }
+{ "action": "render", "workflowId": "..." }       // forge_ui
+{ "action": "capabilities" }                      // forge_rea
+{ "action": "analyze", "capability": "triage", "input": { "path": "sample.bin" } }
+```
+
+提供器能力必须在 `apply(ctx, { reaProviders: [...], reaAuthorizer })` 或 `reaEngine` 中由宿主注册并逐次授权。调用 `forge_rea` 的提供器能力但无授权回调时返回 `REA_AUTHORIZATION_REQUIRED`；无健康提供器时不伪造分析。
 
 ## 4. 常见问题
 
@@ -82,7 +97,7 @@ pnpm add link:<本目录绝对路径>
 不能。传了会直接报错。
 
 **Q：外部适配器能跑吗？**
-插件不内置 Ghidra/JADX/Frida/Playwright 等外部应用适配器；编排默认使用 DSH 原生托管子智能体，也可由宿主注册外部 Adapter。外部清单登记 ≠ 可用；完整 REA 外部提供器需要单独验收。
+插件不内置 Ghidra/JADX/Frida/Playwright 等外部应用适配器；编排默认使用 DSH 原生托管子智能体，也可由宿主注册外部 Adapter。`forge_rea` 可通过 `reaProviders` 接入提供器（包括 `createDshReaProvider`），但真实外部服务仍需单独验收。外部清单登记 ≠ 可用。
 
 **Q：它隔离我的样本吗？**
 不是 OS 沙箱。净室模式、路径门禁、`original/` 只读和容器适配器提供应用层/运行时边界，但绕过插件直接使用宿主文件/网络工具不在本层控制范围；真正隔离由宿主、OS、独立工作区或容器提供（见 `SECURITY_POLICY.md`、`CONTAINER_BUILD.md`）。
@@ -100,4 +115,4 @@ node src/cli/index.mjs adapter list      # 适配器状态
 
 ## 6. 限制
 
-不是沙箱；完整 REA 能力、Knowledge/UI、Craft 完整 Build 工作区接线与默认工作区外置产物仍在后续阶段；旧 `forge` 契约工具使用进程内状态，编排工作流工具使用 SQLite 持久化。完整逐节差异见 `docs/FORGE_2_ACCEPTANCE.md`。
+不是沙箱；资源额度/写锁是进程内而非跨进程；6 个 REA 深层能力仍需外部提供器；UI 是离线只读 HTML；JSON Schema 为受支持子集；向量检索需宿主提供 embedding Provider。旧 `forge` 契约工具使用进程内状态，编排工作流工具使用 SQLite 持久化。完整逐节边界见 `docs/FORGE_2_ACCEPTANCE.md`。

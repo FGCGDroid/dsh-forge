@@ -5,7 +5,7 @@ import { readFile, stat } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
-import { ORCHESTRATION_TOOL_NAMES, apply } from '../../index.js'
+import { AUX_TOOL_NAMES, ORCHESTRATION_TOOL_NAMES, apply } from '../../index.js'
 import { ForgeStore } from '../../src/core/durable-store.js'
 
 function mountPlugin(config = {}, services = {}) {
@@ -72,7 +72,7 @@ test('模拟 DSH 插件加载：注册 8 个工具、只初始化一个 dshForge
     assert.equal(mounted.state.effects, 1)
     assert.equal(mounted.state.provided.size, 1)
     assert.ok(mounted.service)
-    assert.deepEqual([...mounted.tools.keys()], ['forge', ...ORCHESTRATION_TOOL_NAMES])
+    assert.deepEqual([...mounted.tools.keys()], ['forge', ...ORCHESTRATION_TOOL_NAMES, ...AUX_TOOL_NAMES])
     assert.equal(existsSync(dbPath), false, '插件加载阶段不应创建或打开数据库')
     assert.equal(mounted.state.listeners.length, 1)
     assert.equal(mounted.state.listeners[0].event, 'tools/pre-execute')
@@ -892,6 +892,173 @@ test('registerAdapter / unregisterAdapter：注销后不可再选，已打开数
     ).all(plan.projectId).map((row) => ({ type: row.type, payload: JSON.parse(row.payload) }))
     assert.ok(audit.some((event) => event.type === 'adapter.registered' && event.payload.name === 'switchable'))
     assert.ok(audit.some((event) => event.type === 'adapter.unregistered' && event.payload.name === 'switchable'))
+  } finally {
+    await mounted.cleanup()
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test('forge_knowledge 与 forge_ui：知识追加/检索及离线只读仪表盘', async () => {
+  const dir = tempDir()
+  const dbPath = join(dir, 'forge.db')
+  const mounted = mountPlugin({ dbPath })
+  try {
+    const plan = await mounted.tools.get('forge_plan').execute({
+      goal: 'knowledge and dashboard', mode: 'craft', acceptance: ['knowledge is visible'],
+    })
+    assert.equal(plan.ok, true, JSON.stringify(plan))
+    const appended = await mounted.tools.get('forge_knowledge').execute({
+      action: 'append', projectId: plan.projectId,
+      knowledge: {
+        schema_version: '1.0', id: 'k-1', kind: 'fact', title: '页面结构',
+        content: 'Recorded layout summary', created_at: '2026-12-31T00:00:00.000Z',
+        tags: ['layout'], source_evidence_ids: ['ev-1'],
+      },
+    })
+    assert.equal(appended.ok, true, JSON.stringify(appended))
+    assert.equal(appended.item.revision, 1)
+    const retrieved = await mounted.tools.get('forge_knowledge').execute({
+      action: 'retrieve', projectId: plan.projectId, query: 'layout',
+    })
+    assert.equal(retrieved.ok, true, JSON.stringify(retrieved))
+    assert.ok(retrieved.stages.tags.ids.includes('k-1'))
+    const ui = await mounted.tools.get('forge_ui').execute({
+      action: 'render', workflowId: plan.workflowId,
+    })
+    assert.equal(ui.ok, true, JSON.stringify(ui))
+    assert.match(ui.html, /知识库/)
+    assert.match(ui.html, /k-1/)
+    assert.match(ui.html, /Content-Security-Policy/)
+    assert.equal(ui.html.includes('<script'), false)
+    assert.ok(ui.bytes > 100)
+  } finally {
+    await mounted.cleanup()
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test('Craft 自动构建接线：forge_plan.craft 在 forge_run 中准备合同、登记 artifact 并注入 BuildWorkspace', async () => {
+  const dir = tempDir()
+  const dbPath = join(dir, 'forge.db'), workspaceRoot = join(dir, 'forge-data')
+  const mounted = mountPlugin({ dbPath, workspaceRoot, concurrency: 1, timeoutMs: 5000, selectAdapter: () => 'test' })
+  try {
+    const project = mounted.service.store.createProject('craft-build')
+    const appended = await mounted.tools.get('forge_evidence').execute({
+      action: 'append', projectId: project, visibility: 'public-observation',
+      artifactContent: 'captured observation',
+      evidence: {
+        schema_version: '1.0', id: 'ev-craft-1', status: 'OBSERVED', claim: 'captured layout',
+        source: { product: 'test' }, timestamp: '2026-12-31T00:00:00.000Z',
+        limitations: [], raw_reference: 'capture/page.txt',
+      },
+    })
+    assert.equal(appended.ok, true, JSON.stringify(appended))
+    const craft = {
+      mode: 'clean-room',
+      rules: [{ text: 'Use captured layout', evidenceIds: ['ev-craft-1'] }],
+      requirements: {
+        goal: '复刻设置页的布局与交互', scope: { include: ['设置页'], exclude: [] },
+        inputs: ['capture/page.txt'], outputs: ['app/index.html'], environment: { runtime: 'node >= 20' },
+        acceptance: ['自检通过'], open_questions: [],
+      },
+      plan: { steps: [{
+        id: 'S1', goal: '搭骨架', inputs: ['spec.md'], outputs: ['app/index.html'],
+        preconditions: [], depends_on: [], risk: 'low', verification: '能打开', token_budget: 5000,
+      }] },
+      specText: [
+        '## 项目目标', '复刻设置页', '## 功能清单', '1. 渲染设置项', '## 非功能需求', '首屏 < 1s',
+        '## 架构设计', '单页', '## 数据结构', 'Setting{}', '## 接口设计', 'GET /api',
+        '## 安全要求', '不读 JS', '## 测试要求', 'node --test', '## 验收标准', '- [ ] 一致',
+        '## 风险和限制', '- 不做付费墙', '## 证据索引', '- ev-craft-1', '未证实项：待确认',
+      ].join('\n'),
+    }
+    const plan = await mounted.tools.get('forge_plan').execute({
+      goal: 'craft automatic build wiring', mode: 'craft', projectId: project,
+      acceptance: ['build contract is prepared'], craft,
+    })
+    assert.equal(plan.ok, true, JSON.stringify(plan))
+    const captured = []
+    let contextWorkspace = null
+    mounted.service.registerAdapter('test', {
+      async execute(task, options) {
+        captured.push(task)
+        if (options.context?.buildWorkspace) contextWorkspace = options.context.buildWorkspace
+        return { taskId: task.id }
+      },
+      verify: (output, task) => output?.taskId === task.id,
+    })
+    assert.equal((await mounted.tools.get('forge_approve').execute({ workflowId: plan.workflowId })).ok, true)
+    assert.equal((await mounted.tools.get('forge_run').execute({ workflowId: plan.workflowId })).ok, true)
+    const final = await mounted.service.waitFor(plan.workflowId)
+    assert.equal(final.status, 'completed', JSON.stringify(final))
+    const buildTask = captured.find((task) => task.stage === 'build')
+    assert.ok(buildTask, 'build task must execute')
+    assert.match(buildTask.buildContractHash, /^[0-9a-f]{64}$/)
+    assert.equal(buildTask.buildContract.mode, 'clean-room')
+    assert.equal(buildTask.buildContract.evidence[0].id, 'ev-craft-1')
+    const artifact = mounted.service.store.getArtifact(project, buildTask.buildContractHash)
+    assert.ok(artifact)
+    assert.equal(JSON.parse(artifact.content.toString('utf8')).mode, 'clean-room')
+    assert.ok(contextWorkspace && typeof contextWorkspace.write === 'function', 'BuildWorkspace must be injected')
+    const finished = mounted.service.store.db.prepare(
+      "SELECT payload FROM events WHERE project_id=? AND type='task.finished' AND json_extract(payload,'$.id')=?",
+    ).get(project, buildTask.id)
+    assert.equal(JSON.parse(finished.payload).inputs.buildContractHash, buildTask.buildContractHash)
+  } finally {
+    await mounted.cleanup()
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test('forge_rea：12 域能力矩阵、本地 triage 与宿主授权后的提供器路由', async () => {
+  const dir = tempDir()
+  const dbPath = join(dir, 'forge.db')
+  const seen = []
+  const mounted = mountPlugin({
+    dbPath,
+    reaAuthorizer: async (request) => {
+      seen.push(request)
+      return request.capability !== 'denied-capability'
+    },
+    reaProviders: [{
+      id: 'mock-rea', version: '1.0.0', capabilities: ['function-analysis'],
+      healthCheck: () => true,
+      async analyze(capability, input) {
+        return { capability, input, functions: ['main'], complete: false, limitations: ['mock provider'] }
+      },
+    }],
+  })
+  try {
+    const tool = mounted.tools.get('forge_rea')
+    assert.ok(tool, 'plugin must register forge_rea')
+    const matrix = await tool.execute({ action: 'capabilities' })
+    assert.equal(matrix.ok, true, JSON.stringify(matrix))
+    assert.equal(matrix.capabilities.length, 12)
+    const functionAnalysis = matrix.capabilities.find((entry) => entry.id === 'function-analysis')
+    assert.equal(functionAnalysis.provider_required, true)
+    assert.equal(functionAnalysis.available, true)
+    assert.deepEqual(functionAnalysis.providers, ['mock-rea'])
+    const path = join(dir, 'sample.bin')
+    writeFileSync(path, Buffer.from([0x7f, 0x45, 0x4c, 0x46, 2, 0, 0, 0, 65, 66, 67, 68, 0]))
+    const local = await tool.execute({ action: 'analyze', capability: 'triage', input: { path } })
+    assert.equal(local.ok, true, JSON.stringify(local))
+    assert.equal(local.source, 'local')
+    assert.equal(local.result.format, 'ELF')
+    assert.equal(seen.at(-1).providerId, null)
+    const provided = await tool.execute({
+      action: 'analyze', capability: 'function-analysis', input: { path: 'sample.bin' },
+    })
+    assert.equal(provided.ok, true, JSON.stringify(provided))
+    assert.equal(provided.source, 'provider')
+    assert.equal(provided.providerId, 'mock-rea')
+    assert.deepEqual(provided.result.functions, ['main'])
+    assert.equal(seen.at(-1).capability, 'function-analysis')
+    assert.equal(seen.at(-1).providerId, null)
+    const resources = mounted.service.resources()
+    assert.equal(resources.scope, 'process')
+    assert.equal(resources.scheduler.maxConcurrent, 32)
+    assert.equal(resources.scheduler.active, 0)
+    assert.deepEqual(resources.workspaceLocks, { locked: [], waiting: 0 })
   } finally {
     await mounted.cleanup()
     rmSync(dir, { recursive: true, force: true })

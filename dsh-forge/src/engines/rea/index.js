@@ -1,6 +1,8 @@
 import { triageFile, compareTriage } from './triage.js'
 export { triageFile, compareTriage }
 export { inspectLicenses, inspectHar } from './inventory.js'
+export { ReaEngine, REA_CAPABILITY_MATRIX } from './capabilities.js'
+export { reaToolDefinition } from './tool.js'
 
 /** External analysis providers are opt-in. The host owns authorization and isolation. */
 export class AnalysisProviders {
@@ -11,8 +13,37 @@ export class AnalysisProviders {
         typeof provider.analyze !== 'function') throw new Error('Invalid analysis provider')
     this.#providers.set(provider.id, provider)
   }
+  unregister(id) {
+    return this.#providers.delete(id)
+  }
   describe() {
-    return [...this.#providers.values()].map(p => ({ id: p.id, capabilities: [...p.capabilities] }))
+    return [...this.#providers.values()].map(p => ({
+      id: p.id, capabilities: [...p.capabilities],
+      ...(typeof p.version === 'string' ? { version: p.version } : {}),
+      healthCheck: typeof p.healthCheck === 'function',
+    }))
+  }
+  async healthCheck(id, options = {}) {
+    const provider = this.#providers.get(id)
+    if (!provider) return { available: false, reason: 'unknown provider' }
+    if (typeof provider.healthCheck !== 'function') return { available: true, reason: 'no healthCheck declared' }
+    try {
+      const verdict = await provider.healthCheck(options)
+      if (verdict === true) return { available: true }
+      if (verdict && typeof verdict === 'object' && verdict.available === true) return verdict
+      if (Array.isArray(verdict)) {
+        const unavailable = verdict.filter((item) => item?.available !== true)
+        if (verdict.length > 0 && unavailable.length === 0) return { available: true, details: verdict }
+        return {
+          available: false,
+          reason: unavailable.map((item) => item?.capability ?? 'unknown').join(', ') || 'provider unhealthy',
+          details: verdict,
+        }
+      }
+      return { available: false, reason: verdict?.reason ?? 'provider unhealthy' }
+    } catch (error) {
+      return { available: false, reason: error instanceof Error ? error.message : String(error) }
+    }
   }
   async analyze(id, capability, input, authorize, options = {}) {
     const provider = this.#providers.get(id)

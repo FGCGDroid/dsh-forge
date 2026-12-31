@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { mkdtempSync, rmSync } from 'node:fs'
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { ForgeStore } from '../../src/core/durable-store.js'
@@ -84,6 +84,33 @@ test('approvals persist across restart and are consumed exactly once across stor
   } finally {
     second?.close()
     first?.close()
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test('artifactDirectory stores artifact content outside SQLite and verifies hash on read', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'forge-artifacts-'))
+  const path = join(dir, 'forge.db')
+  const artifactDirectory = join(dir, 'forge-data', 'artifacts')
+  let store = new ForgeStore(path, { artifactDirectory })
+  try {
+    const project = store.createProject('external-artifacts')
+    const digest = store.putArtifact(project, 'external content', 'text/plain')
+    const row = store.db.prepare('SELECT length(content) AS bytes FROM artifacts WHERE project_id=? AND hash=?')
+      .get(project, digest)
+    assert.equal(row.bytes, 0, 'SQLite row must hold only metadata/reference, not the content blob')
+    const file = store.db.prepare('SELECT path FROM artifact_files WHERE project_id=? AND hash=?').get(project, digest)
+    assert.ok(file.path)
+    assert.equal(readFileSync(file.path, 'utf8'), 'external content')
+    assert.equal(store.getArtifact(project, digest).content.toString(), 'external content')
+    store.close(); store = null
+    // Reopening without the option still reads the recorded absolute reference.
+    store = new ForgeStore(path)
+    assert.equal(store.getArtifact(project, digest).content.toString(), 'external content')
+    writeFileSync(file.path, 'tampered')
+    assert.throws(() => store.getArtifact(project, digest), /hash mismatch/)
+  } finally {
+    store?.close()
     rmSync(dir, { recursive: true, force: true })
   }
 })
@@ -201,7 +228,7 @@ test('checkpoints carry revision metadata and reject stale compare-and-swap use'
     const project = store.createProject('checkpoint-cas')
     store.addTasks(project, [{ id: 'a', title: 'a' }])
     const checkpoint = store.checkpoint(project)
-    assert.equal(checkpoint.snapshot.dbVersion, 5)
+    assert.equal(checkpoint.snapshot.dbVersion, 7)
     assert.equal(typeof checkpoint.snapshot.revision, 'number')
     assert.equal(store.verifyCheckpoint(project, checkpoint.id).currentEventSeq, checkpoint.snapshot.eventSeq)
     store.putArtifact(project, 'newer state')

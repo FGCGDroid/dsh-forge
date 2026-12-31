@@ -11,11 +11,11 @@
 <br />
 
 ![mode](https://img.shields.io/badge/mode-forge-0ea5e9?style=flat-square)
-![version](https://img.shields.io/badge/version-1.5.0-0ea5e9?style=flat-square)
+![version](https://img.shields.io/badge/version-1.6.0-0ea5e9?style=flat-square)
 ![license](https://img.shields.io/badge/license-MIT-22c55e?style=flat-square)
 ![node](https://img.shields.io/badge/node-%E2%89%A522-339933?style=flat-square)
 ![deps](https://img.shields.io/badge/runtime%20deps-0-64748b?style=flat-square)
-![tests](https://img.shields.io/badge/tests-410%20passing-22c55e?style=flat-square)
+![tests](https://img.shields.io/badge/tests-427%20passing-22c55e?style=flat-square)
 
 
 </div>
@@ -129,7 +129,7 @@ flowchart TB
     end
 
     subgraph CORE["Shared Core"]
-        SC["schema<br/>6 类实体"]
+        SC["schema<br/>核心实体 + Knowledge"]
         TK["task<br/>15 态状态机"]
         RP["report<br/>JSON / Markdown"]
     end
@@ -137,17 +137,17 @@ flowchart TB
     subgraph SEC["Security Core"]
         PO["policy<br/>默认拒绝"]
         AP["approval<br/>摘要绑定"]
-        PA["paths / limits / untrusted<br/>路径 · 配额 · 注入"]
+        PA["paths / limits / resources / untrusted<br/>路径 · 配额 · 锁 · 注入"]
         AU["audit + logging<br/>审计 · 脱敏"]
     end
 
-    subgraph AD["Adapter 层（仅声明）"]
-        R["registry<br/>生命周期"]
-        D["jadx · ghidra · adb · frida · playwright<br/>全部 not-implemented"]
+    subgraph AD["Adapter / REA 接入"]
+        R["registry<br/>声明清单 / 生命周期"]
+        D["ToolExecutor · Runtime · dsh-native<br/>JSON Schema · 审批 · 验证 · Artifact Contract"]
     end
 
-    R1["dsh-rea-workbench<br/>取证 / 证据链"]
-    R2["dsh-craft-anything-mode<br/>Study→Spec→Build→Check"]
+    R1["forge_rea<br/>本地分析 / 提供器路由"]
+    R2["forge_craft_*<br/>Requirements→…→Deliver"]
 
     P --> T
     T --> SC & TK & RP
@@ -165,7 +165,9 @@ flowchart TB
 
 旧契约工具路径不启动子进程或发起网络请求；编排 Runtime 在当前 DSH 提供 `subagents` 服务时，
 默认把每个任务交给当前会话下的 DSH 托管子智能体执行（沿用当前预设、工具与模型）。
-插件不内置 Ghidra / JADX / Frida / Playwright 等执行器；宿主仍可按 `role` 注册外部 Adapter 覆盖执行。
+插件不内置 Ghidra / JADX / Frida / Playwright 等执行器；宿主仍可按 `role` 注册外部 Adapter 覆盖执行，
+或通过 `reaProviders` + `reaAuthorizer` 接入 REA 提供器。内置 Craft 引擎提供 `forge_craft_*` 与 11 阶段流水线，
+Knowledge/UI 与默认外置产物、进程内资源额度/写锁也已在 v1.6.0 接线。
 
 ## 05 · 30 秒跑起来
 
@@ -174,7 +176,7 @@ git clone https://github.com/FGCGDroid/dsh-forge.git
 cd dsh-forge/dsh-forge
 
 node examples/run-demo.mjs   # 不装 DSH 也能跑：非法证据被拒 → 跳步被拒 → DENY → 审批失效 → 报告
-npm run check                # 结构 + 技能目录预检 + 环境 + 410 项测试
+npm run check                # 结构 + 技能目录预检 + 环境 + 427 项测试
 
 # 重新生成上面那张演示图（两步：抓真实输出 → 渲染 SVG）
 node examples/run-demo.mjs > ../docs/demo/run-demo.log
@@ -193,11 +195,11 @@ pnpm add link:<本目录绝对路径>
 或者直接用发布包：
 
 ```bash
-# 从 Releases 下载 dsh-forge-1.5.0.tgz 后
-pnpm add file:C:/path/to/dsh-forge-1.5.0.tgz
+# 从 Releases 下载 dsh-forge-1.6.0.tgz 后
+pnpm add file:C:/path/to/dsh-forge-1.6.0.tgz
 ```
 
-包的 SHA-256 与内容清单见 [发布说明](docs/RELEASE_NOTES.md)。
+包的 SHA-256 与内容清单见 [发布说明](dsh-forge/docs/RELEASE_NOTES.md)。
 
 ## 06 · 能力矩阵
 
@@ -205,10 +207,10 @@ pnpm add file:C:/path/to/dsh-forge-1.5.0.tgz
 |---|:--|---|
 | 契约 | ✅ 6 类实体 · 8 份 JSON Schema · 版本兼容判定 | — |
 | 状态机 | ✅ 15 态 · 严格迁移表 · 终态不可迁 · 失败传播/阻塞 · 取消确认 · 超时 · 重试退避 · 重规划 · executionId fencing | — |
-| 编排 | ✅ PlanValidator · DurableStore · Runtime · ForgeService · 7 个编排工具 · 13 个内置 `forge_craft_*` 工具 · G1–G5 门禁 · 审批持久化（SQLite v5） · 项目工作区 · Evidence 分层检索/规范投影 · 事件信封与请求 correlationId 全链路 · 输出 artifact 输入绑定 · 当前 checkpoint 一致性恢复 · 任务预算持久化 | ❌ 完整事件重放与历史 checkpoint 回滚；完整 REA 能力、Knowledge/UI 与 Craft Build 工作区运行接线尚未完成 |
-| 安全 | ✅ 默认拒绝 · 审批 taskHash/nonce/一次性 · 模型面无签发入口 · 角色只读预设 · 不可信数据边界 · 路径边界 · 配额 · 脱敏 · 审计 | ❌ **通用沙箱**（靠宿主/OS；容器适配器需显式接入） |
+| 编排 | ✅ PlanValidator · DurableStore（SQLite v7） · Runtime · ForgeService · 7 个编排工具 + `forge_knowledge/forge_ui/forge_rea` · 13 个内置 `forge_craft_*` 工具 · G1–G5 门禁 · 11 阶段流水线 · Craft 自动构建合同/BuildWorkspace · Knowledge/FTS5 · 离线 UI · Evidence 分层检索 · 统一 Adapter JSON Schema · 跨引擎 Artifact Contract · 审批持久化 · 项目工作区/默认产物外置 · 事件信封与请求 correlationId 全链路 · 当前 checkpoint 一致性恢复 | ❌ 完整事件重放与历史 checkpoint 回滚；REA 6 个深层能力仍需外部提供器，真实服务未验收 |
+| 安全 | ✅ 默认拒绝 · L0–L5 风险映射/上限 · 审批 taskHash/nonce/一次性 · 模型面无签发入口 · 角色只读预设 · 不可信数据边界 · 路径边界 · 配额 · 进程内资源额度/项目写锁 · 脱敏 · 审计 · REA 宿主授权 | ❌ **通用沙箱/跨进程锁**（靠宿主/OS/容器；容器适配器需显式接入） |
 | 报告 | ✅ JSON / Markdown · 十一项内容 · 证据引用校验 · 失败/阻塞项 · 证据来源与 limitations · 已验证/未验证/残余风险 | ❌ HTML / SARIF |
-| 适配器 | ✅ DSH 原生子智能体（`dsh-native`，沿用当前 DSH 预设/工具/模型）· 外部 Adapter 按 role 注册覆盖 | ❌ 内置 Ghidra/JADX/Frida/Playwright 等外部实现 |
+| 适配器 | ✅ DSH 原生子智能体（`dsh-native`）· ToolExecutor/Runtime/REA 桥可选输入输出 Schema · 外部 Adapter 按 role 注册覆盖 · REA 提供器注册/注销/健康/授权 | ❌ 内置 Ghidra/JADX/Frida/Playwright 等外部实现；JSON Schema 仅受支持子集 |
 | CLI | ✅ `doctor` `schema` `policy check` `adapter list` | ❌ `rea` / `craft` 子命令（属产品，明确失败） |
 
 ## 07 · 它挡不住什么
@@ -219,9 +221,10 @@ pnpm add file:C:/path/to/dsh-forge-1.5.0.tgz
 |---|---|---|
 | 1 | 不是沙箱：没有容器、低权限账户、cgroup | 宿主 / OS / 容器 |
 | 2 | 不拦模型：绕开 `forge` 直接用 fs/shell 工具 | 宿主的工具策略 |
-| 3 | 不解析二进制：解析器内存安全不在本仓库 | 产品包 + 隔离环境 |
-| 4 | 不内置外部应用适配器：默认执行者是 DSH 托管子智能体；如需外部分析程序，仍由宿主显式注册 Adapter 并承担权限责任 | DSH 宿主预设 / 宿主注册 Adapter |
-| 5 | 完整历史事件重放/自动历史 checkpoint 回滚、真实模型与外部分析服务验收、默认真实 Docker 接入未完成或有环境前提 | 后续版本 / 目标部署环境 |
+| 3 | 本地只做有界元数据解析、不执行样本，但不保护外部反编译器/动态分析进程 | 宿主 / 隔离环境 |
+| 4 | 不内置外部应用适配器：默认执行者是 DSH 托管子智能体；外部分析由宿主显式注册 Adapter 或 REA 提供器并承担权限责任 | DSH 宿主预设 / 宿主注册提供器 |
+| 5 | 资源额度与项目写锁是进程内机制；没有跨进程锁 | 宿主层文件/数据库分布式锁 |
+| 6 | 完整历史事件重放/自动历史 checkpoint 回滚、真实模型与外部分析服务验收、默认真实 Docker 接入未完成或有环境前提 | 后续版本 / 目标部署环境 |
 
 `docs/SECURITY_POLICY.md` 与 `docs/THREAT_MODEL.md` 逐条写了"谁负责挡"。
 
@@ -229,9 +232,9 @@ pnpm add file:C:/path/to/dsh-forge-1.5.0.tgz
 
 | 项 | 状态 |
 |---|---|
-| 测试 | ✅ 410 项（含 P1-A/B/C 状态机、取消/超时/重试、证据门禁/绑定/重规划与 Craft 证据桥、G1–G5 门禁、审批持久化、项目工作区、证据分层检索、容器/运行时生命周期、请求关联与输出绑定） |
+| 测试 | ✅ 427 项（含 P1-A/B/C、取消/超时/重试、证据门禁/重规划、Knowledge/UI、REA 矩阵、统一 Schema、Artifact Contract、资源额度/写锁、L0–L5、审批持久化、项目工作区/外置产物、容器/运行时生命周期） |
 | 结构校验 | ✅ 主预设 16 行 + 只读预设 6 行 · 三个 `!!js` 表达式零抛错 |
-| 平台 | ✅ Windows 11 x64 实测 · ⬜ Ubuntu / macOS 未验证 |
+| 平台 | ✅ Windows 11 x64 实测 + GitHub Actions Windows/Ubuntu Node 22/24 与真实容器作业（发布前复跑）· ⬜ macOS 未验证 |
 | 与真实会话联调 | ✅ DSH 0.4.1-alpha.1 真实 `SubagentRuntime` 宿主级冒烟（原生子智能体执行 REA 5/5 任务，测试模型响应）；DSH 0.4.0-rc.1/rc.2 原有宿主冒烟通过；真实模型/外部分析适配器未验证 |
 | 演示素材 | ✅ `docs/demo/demo.svg`（真实 stdout 逐行回放，可复现） |
 
@@ -245,6 +248,8 @@ pnpm add file:C:/path/to/dsh-forge-1.5.0.tgz
 | [SECURITY_POLICY](dsh-forge/docs/SECURITY_POLICY.md) | 实际执行的策略与"做不到的事" |
 | [ADAPTER_SDK](dsh-forge/docs/ADAPTER_SDK.md) | 清单字段、生命周期、接入步骤 |
 | [TEST_PLAN](dsh-forge/docs/TEST_PLAN.md) | 测试分层与 SEC 用例对照 |
+| [FORGE_2_ACCEPTANCE](dsh-forge/docs/FORGE_2_ACCEPTANCE.md) | FORGE 2.0 逐节实现/边界/外部验收项 |
+| [RELEASE_NOTES](dsh-forge/docs/RELEASE_NOTES.md) | v1.6.0 变更、迁移与边界说明 |
 | [RELEASE_CHECKLIST](dsh-forge/docs/RELEASE_CHECKLIST.md) | 发布门禁、平台矩阵、回滚 |
 | [USER_GUIDE](dsh-forge/docs/USER_GUIDE.md) | 安装、首次使用、FAQ |
 | [CONTRIBUTING](dsh-forge/docs/CONTRIBUTING.md) | 开发环境、PR 流程、代码约定 |

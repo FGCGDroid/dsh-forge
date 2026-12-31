@@ -30,11 +30,12 @@ import {
 } from './src/core/schema.js'
 import { randomUUID } from 'node:crypto'
 import { createTaskState, isTerminal, recoverable, recordRun, transition } from './src/core/task.js'
-import { DECISIONS, POLICY_ID, REGISTRY, decide, verifyApproval } from './src/security/policy.js'
+import { DECISIONS, POLICY_ID, REGISTRY, RISK_LEVELS, decide, verifyApproval } from './src/security/policy.js'
 import { PLANNED_ADAPTERS, createRegistry, validateManifest } from './src/adapters/registry.js'
 import { buildReport, checkEvidenceRefs, renderMarkdown, renderReport, SUPPORTED_FORMATS } from './src/reports/report.js'
 import { ForgeService } from './src/orchestration/forge-service.js'
 import { createDshNativeAdapter } from './src/orchestration/dsh-native.js'
+import { ReaEngine, AnalysisProviders, reaToolDefinition } from './src/engines/rea/index.js'
 import {
   buildEngineTools as buildCraftEngineTools,
   exploreToolDefinition as craftExploreToolDefinition,
@@ -44,7 +45,7 @@ import {
 } from './src/engines/craft/index.js'
 import { wrapTool as wrapCraftTool } from './src/engines/craft/boundary.js'
 
-export { ForgeService, createDshNativeAdapter }
+export { ForgeService, createDshNativeAdapter, ReaEngine, AnalysisProviders }
 
 export const name = 'dsh-forge'
 
@@ -64,6 +65,8 @@ export const ORCHESTRATION_TOOL_NAMES = Object.freeze([
   'forge_report',
   'forge_evidence',
 ])
+
+export const AUX_TOOL_NAMES = Object.freeze(['forge_knowledge', 'forge_ui', 'forge_rea'])
 
 /** 对外声明的依赖（都不在 inject 里：缺了也不该拖挂本插件） */
 export const OPTIONAL_PRODUCTS = Object.freeze(['dsh-rea-workbench', 'dsh-craft-anything-mode'])
@@ -149,6 +152,7 @@ export function toolDefinition(deps = {}) {
           formats: SUPPORTED_FORMATS,
           policy_id: POLICY_ID,
           decisions: DECISIONS,
+          risk_levels: RISK_LEVELS,
           note: '枚举即契约；报告不提供总分。',
         }
       }
@@ -315,6 +319,11 @@ export function orchestrationToolDefinitions(service) {
             },
             additionalProperties: false,
           },
+          craft: {
+            type: 'object',
+            additionalProperties: true,
+            description: '可选：Craft 自动构建准备上下文 {mode, rules, requirements, plan, specText}。准备与显式构建合同绑定；深层授权只能由宿主 craftAuthorizer 提供，不能通过本字段传入。',
+          },
         },
         required: ['goal', 'mode', 'acceptance'],
         additionalProperties: false,
@@ -444,6 +453,67 @@ export function orchestrationToolDefinitions(service) {
   ]
 }
 
+/** Knowledge and Dashboard/UI tool definitions (delegate to the same ForgeService). */
+export function auxiliaryToolDefinitions(service) {
+  if (!service) throw new TypeError('A ForgeService instance is required')
+  const output = () => ({ schema: { type: 'object', additionalProperties: true }, render: text })
+  const call = async (fn) => {
+    try { return await fn() } catch (error) {
+      return { ok: false, error_code: 'FORGE_TOOL_ERROR', error: error instanceof Error ? error.message : String(error) }
+    }
+  }
+  const rea = service.reaEngine ?? new ReaEngine({ providers: new AnalysisProviders() })
+  return [
+    {
+      name: 'forge_knowledge',
+      description: '操作项目的知识库：append 追加知识项（支持 supersedes 生成 revision），get/list/revisions/search/retrieve 只读查询。检索按精确/标签/全文/关系图/可选向量分层。',
+      parameters: {
+        type: 'object',
+        properties: {
+          action: { type: 'string', enum: ['append', 'get', 'list', 'search', 'retrieve', 'revisions'] },
+          workflowId: { type: 'string', minLength: 1 },
+          planId: { type: 'string', minLength: 1 },
+          projectId: { type: 'string', minLength: 1 },
+          knowledge: { type: 'object', additionalProperties: true },
+          knowledgeId: { type: 'string', minLength: 1 },
+          query: { type: 'string', minLength: 1 },
+          kind: { type: 'string', minLength: 1 },
+          tag: { type: 'string', minLength: 1 },
+          limit: { type: 'integer', minimum: 1, maximum: 5000 },
+          includeGraph: { type: 'boolean' },
+        },
+        required: ['action'],
+        additionalProperties: false,
+      },
+      output: output(),
+      async execute(args) {
+        return call(() => service.knowledge(args ?? {}, { correlationId: randomUUID() }))
+      },
+    },
+    {
+      name: 'forge_ui',
+      description: '生成单个工作流的离线只读 HTML 仪表盘（任务监控、证据浏览、知识库、失败/风险、架构视图）。无脚本、无外部资源，可直接保存为报告 artifact。',
+      parameters: {
+        type: 'object',
+        properties: {
+          action: { type: 'string', enum: ['render'] },
+          workflowId: { type: 'string', minLength: 1 },
+          planId: { type: 'string', minLength: 1 },
+        },
+        required: ['action'],
+        additionalProperties: false,
+      },
+      output: output(),
+      async execute(args) {
+        return call(() => service.dashboard(args ?? {}, { correlationId: randomUUID() }))
+      },
+    },
+    reaToolDefinition(rea, {
+      ...(typeof service.reaAuthorizer === 'function' ? { authorize: service.reaAuthorizer } : {}),
+    }),
+  ]
+}
+
 /** 供其它插件读取的静态能力声明 */
 export function describe() {
   return {
@@ -451,9 +521,9 @@ export function describe() {
     preset: PRESET_ID,
     schema_version: SCHEMA_VERSION,
     optional_products: [...OPTIONAL_PRODUCTS],
-    tools: [TOOL_NAME, ...ORCHESTRATION_TOOL_NAMES],
+    tools: [TOOL_NAME, ...ORCHESTRATION_TOOL_NAMES, ...AUX_TOOL_NAMES],
     builtin_craft_tools: [...BUILTIN_CRAFT_TOOL_NAMES],
-    note: '契约工具只做契约与决策；编排工具通过 SQLite 持久化，默认优先使用 DSH 原生子智能体（dsh-native）在当前会话内执行，也可由宿主按 role 注册外部 Adapter；内置 Craft 引擎与 G1–G5 门禁（forge_craft_*），不内置或自动启动外部应用；不是沙箱。',
+    note: '契约工具只做契约与决策；编排工具通过 SQLite 持久化，默认优先使用 DSH 原生子智能体（dsh-native）在当前会话内执行，也可由宿主按 role 注册外部 Adapter；内置 Craft 引擎与 G1–G5 门禁（forge_craft_*）、知识库/离线 UI 与 REA 能力路由（forge_rea）；提供器能力未注册时明确失败，不内置或自动启动外部应用；不是沙箱。',
   }
 }
 
@@ -472,8 +542,33 @@ export function apply(ctx, config = {}) {
     ...(options.independentVerify !== undefined ? { independentVerify: options.independentVerify } : {}),
     ...(options.importRoots !== undefined ? { importRoots: options.importRoots } : {}),
     ...(options.workspaceRoot !== undefined ? { workspaceRoot: options.workspaceRoot } : {}),
+    ...(options.craftAuthorizer !== undefined ? { craftAuthorizer: options.craftAuthorizer } : {}),
+    ...(options.artifactDirectory !== undefined ? { artifactDirectory: options.artifactDirectory } : {}),
+    ...(options.maxConcurrentTasks !== undefined ? { maxConcurrentTasks: options.maxConcurrentTasks } : {}),
+    ...(options.maxProjectTasks !== undefined ? { maxProjectTasks: options.maxProjectTasks } : {}),
     ...(options.adapters !== undefined ? { adapters: options.adapters } : {}),
   })
+  let reaEngine = options.reaEngine
+  if (reaEngine !== undefined) {
+    if (typeof reaEngine?.capabilities !== 'function' || typeof reaEngine?.analyze !== 'function') {
+      throw new Error('reaEngine must expose capabilities() and analyze()')
+    }
+  } else {
+    const providers = new AnalysisProviders()
+    if (options.reaProviders !== undefined) {
+      if (!Array.isArray(options.reaProviders)) throw new Error('reaProviders must be an array')
+      for (const provider of options.reaProviders) providers.register(provider)
+    }
+    reaEngine = new ReaEngine({
+      providers,
+      ...(options.reaTimeoutMs !== undefined ? { defaultTimeoutMs: options.reaTimeoutMs } : {}),
+    })
+  }
+  if (options.reaAuthorizer !== undefined && typeof options.reaAuthorizer !== 'function') {
+    throw new Error('reaAuthorizer must be a function')
+  }
+  service.reaEngine = reaEngine
+  if (typeof options.reaAuthorizer === 'function') service.reaAuthorizer = options.reaAuthorizer
   let subagents
   try {
     subagents = typeof ctx.get === 'function' ? ctx.get('subagents') : undefined
@@ -531,6 +626,7 @@ export function apply(ctx, config = {}) {
         },
       }))
       for (const definition of orchestrationToolDefinitions(service)) register(definition)
+      for (const definition of auxiliaryToolDefinitions(service)) register(definition)
       if (options.builtinCraftTools !== false) {
         for (const definition of builtinCraftToolDefinitions()) {
           register(withCraftSessionRoot(wrapCraftTool(definition), ctx))
@@ -563,7 +659,8 @@ export function apply(ctx, config = {}) {
     }
   })
   ctx.logger?.info?.('%s: 就绪（工具 %s 个；编排工作流使用 SQLite + %s；内置 Craft 引擎 %s；两个可选产品包）',
-    name, 1 + ORCHESTRATION_TOOL_NAMES.length + (options.builtinCraftTools === false ? 0 : BUILTIN_CRAFT_TOOL_NAMES.length),
+    name, 1 + ORCHESTRATION_TOOL_NAMES.length + AUX_TOOL_NAMES.length +
+      (options.builtinCraftTools === false ? 0 : BUILTIN_CRAFT_TOOL_NAMES.length),
     nativeAvailable ? `DSH 原生子智能体（provider=${nativeProvider}）` : '已注册 Adapter',
     options.builtinCraftTools === false ? '关闭' : '已启用')
 }
