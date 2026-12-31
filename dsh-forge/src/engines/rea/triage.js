@@ -1,6 +1,7 @@
 import { open } from 'node:fs/promises'
 import { createHash } from 'node:crypto'
 import { extname } from 'node:path'
+import { inspectStructure } from './structure.js'
 
 const MAX_SCAN = 16 * 1024 * 1024
 const MAX_DIRECTORY = 8 * 1024 * 1024
@@ -26,7 +27,7 @@ function identify(head, extension) {
   if (head.length >= 4 && head.readUInt32BE(0) === 0x504b0304) {
     return { format: ({ '.apk': 'APK/ZIP', '.ipa': 'IPA/ZIP', '.jar': 'JAR/ZIP' })[extension] ?? 'ZIP', bits: null }
   }
-  if (head.length >= 4 && [0xfeedface, 0xfeedfacf, 0xcefaedfe, 0xcffaedfe, 0xcafebabe].includes(head.readUInt32BE(0))) {
+  if (head.length >= 4 && [0xfeedface, 0xfeedfacf, 0xcefaedfe, 0xcffaedfe, 0xcafebabe, 0xbebafeca, 0xcafebabf, 0xbfbafeca].includes(head.readUInt32BE(0))) {
     return { format: 'Mach-O or universal', bits: null }
   }
   return { format: 'unknown', bits: null }
@@ -85,9 +86,10 @@ export async function triageFile(path) {
       }
     }
     const archive = ['ZIP', 'APK/ZIP', 'IPA/ZIP', 'JAR/ZIP'].includes(identity.format) ? await zipDirectory(file, before.size) : null
+    const structure = await inspectStructure(file, before.size)
     const after = await file.stat()
     if (after.size !== before.size || after.mtimeMs !== before.mtimeMs) throw new Error('File changed during analysis')
-    return { ...identity, size: before.size, sha256: digest.digest('hex'), strings, archive,
+    return { ...identity, size: before.size, sha256: digest.digest('hex'), strings, archive, structure,
       coverage: { scannedBytes: scan.length, stringLimit: 2000, stringsTruncated: truncated || scan.length < before.size },
       limitations: ['ASCII strings only', 'No decompilation or runtime observation', 'Archive entries are listed without extraction'] }
   } finally { await file.close() }
@@ -95,7 +97,17 @@ export async function triageFile(path) {
 
 export function compareTriage(before, after) {
   const left = new Set(before.strings.map(s => s.value)), right = new Set(after.strings.map(s => s.value))
+  const compareNames = (a, b) => {
+    const left = new Set(a.map(item => item.name).filter(Boolean)), right = new Set(b.map(item => item.name).filter(Boolean))
+    return { added: [...right].filter(n => !left.has(n)), removed: [...left].filter(n => !right.has(n)) }
+  }
+  const items = (structure, key) => structure?.slices
+    ? structure.slices.flatMap(slice => slice?.[key] ?? [])
+    : structure?.[key] ?? []
   return { identicalHash: before.sha256 === after.sha256, added: [...right].filter(s => !left.has(s)),
     removed: [...left].filter(s => !right.has(s)),
-    complete: !before.coverage.stringsTruncated && !after.coverage.stringsTruncated }
+    sections: compareNames(items(before.structure, 'sections'), items(after.structure, 'sections')),
+    symbols: compareNames(items(before.structure, 'symbols'), items(after.structure, 'symbols')),
+    complete: !before.coverage.stringsTruncated && !after.coverage.stringsTruncated &&
+      (before.structure?.complete ?? true) && (after.structure?.complete ?? true) }
 }
