@@ -1,6 +1,6 @@
 # 深锻 · Forge
 
-Forge 提供软件研究与独立重建的共享核心、证据/知识账本和 DSH 调度接口。当前版本 **v1.6.1**（实测 DSH `0.4.1-alpha.1`，`engines.dsh` 固定为 `^0.4.1-alpha.1`）对齐《FORGE 2.0 完整架构与重构方案》：内置 Craft 引擎工具 `forge_craft_*`、自包含 G1–G5 门禁、Craft 自动构建合同与独立 BuildWorkspace、REA 12 域能力矩阵与提供器路由（自动接入已安装 `dsh-rea-workbench` 的 MCP 工具）、Knowledge 知识库与离线 UI、统一 Adapter JSON Schema 执行面、跨引擎结构化 Artifact Contract、L0–L5 风险映射、进程内资源额度/项目写锁，以及默认产物外置存储。现有 `forge` 预设工具继续提供契约、策略和报告操作；工作流使用 15 态任务机、失败传播、可确认取消、证据 revision/重规划、审批绑定与独立宿主验证记录。
+Forge 提供软件研究与独立重建的共享核心、证据/知识账本和 DSH 调度接口。当前版本 **v1.7.0**（实测 DSH `0.4.1-alpha.1`，`engines.dsh` 固定为 `^0.4.1-alpha.1`）对齐《FORGE 2.0 完整架构与重构方案》：内置 Craft 引擎工具 `forge_craft_*`、自包含 G1–G5 门禁、Craft 自动构建合同与独立 BuildWorkspace、REA 12 域能力矩阵与提供器路由、Knowledge 知识库与离线 UI、统一 Adapter JSON Schema 执行面、跨引擎结构化 Artifact Contract、L0–L5 风险映射，以及默认产物外置存储。可选跨进程租约、受控写入 fencing 和费用预算见 [工作区锁](docs/PROCESS_LOCKS.md) 与 [费用预算](docs/EXECUTION_BUDGET.md)。工作流使用 15 态任务机、失败传播、可确认取消、证据 revision/重规划、审批绑定与独立宿主验证记录。
 
 ## 快速检查
 
