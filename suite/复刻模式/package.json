@@ -60,7 +60,7 @@
     "project.js"
   ],
   "scripts": {
-    "test": "node --test --test-isolation=none test/explore.test.mjs test/requirements.test.mjs test/spec-edit.test.mjs test/runner-review.test.mjs test/tools.test.mjs test/governance.test.mjs test/stages.test.mjs test/pipeline.test.mjs test/deps-advance.test.mjs test/task.test.mjs",
+    "test": "node --test test/explore.test.mjs test/requirements.test.mjs test/spec-edit.test.mjs test/runner-review.test.mjs test/tools.test.mjs test/governance.test.mjs test/stages.test.mjs test/pipeline.test.mjs test/deps-advance.test.mjs test/task.test.mjs",
     "validate": "node tools/validate.cjs",
     "verify:pack": "node tools/verify-pack.cjs",
     "build:tgz": "node -e \"require('node:fs').mkdirSync('dist',{recursive:true})\" && npm pack --pack-destination dist",

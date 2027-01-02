@@ -36,10 +36,10 @@
 npm test
 
 # 只跑安全用例
-node --test --test-isolation=none tests/security/sec.test.mjs
+node --test tests/security/sec.test.mjs
 
 # 只跑单元
-node --test --test-isolation=none tests/unit/*.test.mjs
+node --test tests/unit/*.test.mjs
 ```
 
 ## 4. 当前结果（v1.6.1 本轮实测）

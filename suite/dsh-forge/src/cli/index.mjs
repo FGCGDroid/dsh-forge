@@ -34,8 +34,8 @@ function doctor() {
   checks.push({
     name: 'node',
     ok: nodeMajor >= 22,
-    detail: `${process.versions.node}（要求 >=22：测试用 --test-isolation=none，22.8+ 才支持）`,
-    fix: nodeMajor >= 22 ? null : '升级 Node 到 22.8 或更高',
+    detail: `${process.versions.node}（要求 Node >=22.13）`,
+    fix: nodeMajor >= 22 ? null : '升级 Node 到 22.13 或更高',
   })
 
   checks.push({

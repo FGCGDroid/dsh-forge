@@ -7,7 +7,7 @@
  * 这补的是审计发现 E-08（两个子系统零测试）。
  * 它**不**替代端到端验证：真实装载仍需 DSH 重启后由界面确认。
  *
- * 运行：node --test --test-isolation=none test/smoke.test.mjs
+ * 运行：node --test test/smoke.test.mjs
  */
 
 import test from 'node:test'

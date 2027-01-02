@@ -13,8 +13,8 @@ function testFiles(dir) {
   })
 }
 const suites = [
-  { name: 'Craft', args: ['--test', '--test-isolation=none', ...testFiles(join(root, '复刻模式/test'))] },
-  { name: 'REA', args: ['--test', '--test-isolation=none', ...testFiles(join(root, 'rea逆向/test'))] },
+  { name: 'Craft', args: ['--test', ...testFiles(join(root, '复刻模式/test'))] },
+  { name: 'REA', args: ['--test', ...testFiles(join(root, 'rea逆向/test'))] },
   { name: 'Forge', args: ['--test', ...testFiles(join(root, 'dsh-forge/tests'))] },
 ]
 function run(suite) {
@@ -30,8 +30,8 @@ function run(suite) {
 let failed = false
 for (const suite of suites) {
   const result = await run(suite)
-  const summary = result.output.match(/(?:ℹ|#) tests (\d+)/)
-  if (result.code === 0) console.log('✓ ' + suite.name + ' ' + (summary?.[1] ?? '') + ' 项')
+  const counts = Object.fromEntries([...result.output.matchAll(/(?:ℹ|#) (tests|pass|fail|skipped) (\d+)/g)].map(match => [match[1], Number(match[2])]))
+  if (result.code === 0) console.log('✓ ' + suite.name + ' 共 ' + (counts.tests ?? '?') + ' 项，通过 ' + (counts.pass ?? '?') + '，跳过 ' + (counts.skipped ?? 0))
   else { failed = true; console.error('✗ ' + suite.name + ' exit ' + result.code + '\n' + result.output) }
 }
 if (failed) process.exitCode = 1

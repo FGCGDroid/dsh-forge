@@ -30,7 +30,7 @@
     "NOTICE.md"
   ],
   "scripts": {
-    "test": "node --test --test-isolation=none test/smoke.test.mjs test/policy.test.mjs test/guard.test.mjs",
+    "test": "node --test test/smoke.test.mjs test/policy.test.mjs test/guard.test.mjs",
     "check": "node --check index.js && node --check policy.js"
   },
   "dsh": {
