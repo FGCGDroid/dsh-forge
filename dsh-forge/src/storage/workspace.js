@@ -104,6 +104,9 @@ export class ProjectWorkspace {
    * only be written by initialize().
    */
   async writeFile(relativePath, content, options = {}) {
+    if (options.lease !== undefined && (typeof options.lease?.publishFile !== 'function' || options.lease.key !== this.projectId)) {
+      throw new Error('A fenced workspace lease is required')
+    }
     const bytes = Buffer.isBuffer(content) ? content : Buffer.from(String(content), 'utf8')
     const parts = String(relativePath).split(/[\\/]/)
     if (parts[0].toLowerCase() === 'original') throw new Error('original/ is read-only')
@@ -122,7 +125,8 @@ export class ProjectWorkspace {
       handle = null
       const observed = sha256(await readFile(temporary))
       if (observed !== expected) throw new Error('Workspace write verification failed')
-      await rename(temporary, target)
+      if (options.lease) options.lease.publishFile(temporary, target)
+      else await rename(temporary, target)
     } catch (error) {
       await handle?.close().catch(() => {})
       await unlink(temporary).catch(() => {})

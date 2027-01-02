@@ -31,6 +31,7 @@ import { prepareCraft } from '../engines/craft/prepare.js'
 import { BuildWorkspace } from '../engines/craft/workspace.js'
 import { ResourceScheduler, WorkspaceWriteLocks } from '../security/resources.js'
 import { ProcessWorkspaceLocks } from '../security/process-locks.js'
+import { ExecutionBudget } from '../security/execution-budget.js'
 
 const EVIDENCE_GATED_STAGES = new Set(['spec', 'build', 'check', 'review', 'deliver'])
 
@@ -151,6 +152,9 @@ export class ForgeService {
   #scheduler
   #workspaceLocks
   #ownsWorkspaceLocks = false
+  #executionBudget = null
+  #estimateCostMicros
+  #measureCostMicros
 
   constructor(options = {}) {
     if (!isObject(options)) throw new TypeError('ForgeService options must be an object')
@@ -232,6 +236,19 @@ export class ForgeService {
     if (options.adapters !== undefined) {
       const entries = options.adapters instanceof Map ? options.adapters.entries() : Object.entries(options.adapters)
       for (const [name, adapter] of entries) this.#registry.register(name, adapter)
+    }
+    if (options.budgetDbPath !== undefined || options.budgetLimitMicros !== undefined ||
+        options.estimateCostMicros !== undefined || options.measureCostMicros !== undefined) {
+      if (!nonEmpty(options.budgetDbPath) || !Number.isSafeInteger(options.budgetLimitMicros) ||
+          options.budgetLimitMicros < 0 || options.budgetLimitMicros > 1_000_000_000_000 ||
+          typeof options.estimateCostMicros !== 'function' ||
+          (options.measureCostMicros !== undefined && typeof options.measureCostMicros !== 'function')) {
+        throw new Error('Budget requires a database path, limit and cost estimator')
+      }
+      mkdirSync(dirname(resolve(options.budgetDbPath)), { recursive: true })
+      this.#executionBudget = new ExecutionBudget(resolve(options.budgetDbPath), { limitMicros: options.budgetLimitMicros })
+      this.#estimateCostMicros = options.estimateCostMicros
+      this.#measureCostMicros = options.measureCostMicros
     }
   }
 
@@ -810,6 +827,9 @@ export class ForgeService {
           ...(this.#independentVerify !== undefined ? { independentVerify: this.#independentVerify } : {}),
           scheduler: this.#scheduler,
           workspaceLocks: this.#workspaceLocks,
+          executionBudget: this.#executionBudget,
+          estimateCostMicros: this.#estimateCostMicros,
+          measureCostMicros: this.#measureCostMicros,
           context: {
             parentAgent: record.parentAgent,
             getDependencyResults: (taskId) => store.getDependencyResults(record.project, taskId),
@@ -1486,6 +1506,7 @@ export class ForgeService {
         this.#store = null
       }
       if (this.#ownsWorkspaceLocks) this.#workspaceLocks.close()
+      this.#executionBudget?.close()
       return { ok: true, adapters }
     })()
     return this.#shutdownPromise

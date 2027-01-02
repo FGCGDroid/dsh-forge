@@ -151,6 +151,7 @@ function errorClassOf(error) {
 const NO_AUTO_RETRY = new Set([
   'authorization_denied', 'verification_failed', 'policy', 'validation', 'cancelled', 'timeout',
   'needs_replan', 'evidence_insufficient', 'spec_stale', 'adapter_unavailable',
+  'budget_exceeded', 'budget_overrun', 'budget_limit_mismatch', 'budget_duplicate', 'budget_adapter_unsupported',
 ])
 const defaultRetryDelay = (_error, task) => Math.min(300000,
   1000 * 2 ** Math.max(0, task.attempt - 1)) + Math.floor(Math.random() * 250)
@@ -206,9 +207,10 @@ function raceAbort(work, signal) {
  * adapter hooks: cancel(execution, reason, context), shutdown(context).
  */
 export async function runReadyTasks({ store, project, registry, selectAdapter, authorize, concurrency = 2,
-  timeoutMs = 55000, signal, taskIds, maxExecutions = 1000, maxAttempts = 1, shouldRetry, context,
+  timeoutMs = 55000, signal, taskIds, maxExecutions = 1000, maxAttempts = 1, shouldRetry, context: baseContext,
   prepareTask, cancelGraceMs = 2000, independentVerify, retryDelayMs = defaultRetryDelay,
   requestCorrelationId = null, scheduler = null, workspaceLocks = null,
+  executionBudget = null, estimateCostMicros, measureCostMicros,
   writeStages = DEFAULT_WRITE_STAGES }) {
   if (!Number.isInteger(concurrency) || concurrency < 1 || concurrency > 32) throw new Error('Invalid concurrency')
   if (!Number.isSafeInteger(timeoutMs) || timeoutMs < 1 || timeoutMs > 3600000) throw new Error('Invalid timeout')
@@ -229,6 +231,13 @@ export async function runReadyTasks({ store, project, registry, selectAdapter, a
   }
   if (workspaceLocks !== null && typeof workspaceLocks?.acquire !== 'function') {
     throw new Error('workspaceLocks must expose acquire()')
+  }
+  if (executionBudget !== null && (typeof executionBudget?.reserve !== 'function' ||
+      typeof executionBudget?.settle !== 'function' || typeof estimateCostMicros !== 'function')) {
+    throw new Error('Execution budget requires reserve(), settle() and estimateCostMicros()')
+  }
+  if (measureCostMicros !== undefined && typeof measureCostMicros !== 'function') {
+    throw new Error('measureCostMicros must be a function')
   }
   if (!Array.isArray(writeStages) || writeStages.some((stage) => typeof stage !== 'string' || !stage.trim())) {
     throw new Error('writeStages must be an array of stage names')
@@ -290,6 +299,7 @@ export async function runReadyTasks({ store, project, registry, selectAdapter, a
       let resourceLease = null
       let writeLease = null
       let lockLost = null
+      let context = baseContext
       try {
         if (scheduler !== null) {
           resourceLease = await scheduler.acquire(project, { signal: controller.signal })
@@ -299,6 +309,13 @@ export async function runReadyTasks({ store, project, registry, selectAdapter, a
         if (workspaceLocks !== null && writeStageSet.has(adapterTask?.stage)) {
           writeLease = await workspaceLocks.acquire(project, { signal: controller.signal })
           if (Number.isSafeInteger(writeLease.fence)) execution.workspaceFence = writeLease.fence
+          if (typeof writeLease.publishFile === 'function') {
+            context = {
+              ...(context ?? {}), workspaceLease: writeLease,
+              ...(typeof context?.buildWorkspace?.withLease === 'function'
+                ? { buildWorkspace: context.buildWorkspace.withLease(writeLease) } : {}),
+            }
+          }
           if (writeLease.signal) {
             lockLost = () => controller.abort(writeLease.signal.reason ?? new Error('Workspace lock lost'))
             writeLease.signal.addEventListener('abort', lockLost, { once: true })
@@ -341,12 +358,30 @@ export async function runReadyTasks({ store, project, registry, selectAdapter, a
         }
         authorized = true
         if (controller.signal.aborted) throw controller.signal.reason
+        let reservedCost = null
+        if (executionBudget !== null) {
+          if (adapter.enforcesCostLimit !== true) {
+            throw withCode('Adapter does not enforce a cost limit', 'BUDGET_ADAPTER_UNSUPPORTED')
+          }
+          reservedCost = await raceAbort(() => estimateCostMicros({ project, task: adapterTask, execution, adapterName }), controller.signal)
+          controller.signal.throwIfAborted()
+          executionBudget.reserve(project, execution.executionId, reservedCost)
+          execution.maxCostMicros = reservedCost
+        }
         const execute = async () => {
           const output = await adapter.execute(adapterTask, {
             signal: controller.signal,
             context: { ...(context ?? {}), execution },
             execution,
           })
+          if (executionBudget !== null) {
+            controller.signal.throwIfAborted()
+            const actual = measureCostMicros === undefined ? reservedCost
+              : await measureCostMicros({ project, task: adapterTask, execution, adapterName, output })
+            controller.signal.throwIfAborted()
+            const settlement = executionBudget.settle(project, execution.executionId, actual)
+            if (settlement.overrun) throw withCode('Adapter exceeded its cost limit', 'BUDGET_OVERRUN')
+          }
           await validateAdapterOutput(adapter, output, adapterTask, controller.signal,
             { task: adapterTask, execution, context: { ...(context ?? {}), execution } })
           const verdict = await adapter.verify(output, adapterTask, {

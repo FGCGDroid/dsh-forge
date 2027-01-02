@@ -1,6 +1,6 @@
 # FORGE 2.0 架构验收记录
 
-本记录对照《FORGE 2.0 — 完整架构设计与重构实施方案》（架构基线 2.0）与当前仓库 **v1.6.1**（实测 DSH `0.4.1-alpha.1`，`engines.dsh: ^0.4.1-alpha.1`）。各项以当前可运行代码和测试为依据；“已接线”不等于“外部服务已验收”。真实模型、真实目标上的 Ghidra/JADX/Frida/REA MCP 结果、目标机器 Docker 与跨进程隔离仍需在对应环境单独验收。
+本记录对照《FORGE 2.0 — 完整架构设计与重构实施方案》（架构基线 2.0）与仓库 **v1.6.1**（实测 DSH `0.4.1-alpha.1`，`engines.dsh: ^0.4.1-alpha.1`）。第 1–2 节保留原基线记录，后续改进见第 5 节。各项以可运行代码和测试为依据；“已接线”不等于“外部服务已验收”。真实模型、真实目标上的 Ghidra/JADX/Frida/REA MCP 结果及目标机器 Docker 仍需在对应环境单独验收。
 
 ## 1. v1.6.1 修复与 v1.6.0 收口项
 
@@ -58,7 +58,7 @@
    - 当前桌面 DSH `0.4.1-alpha.1` 热重载 v1.6.1 后，`forge_rea capabilities` 六域均为 `available=true`；`runtime-analysis` → `list_frida_devices` 已实际到达 REA MCP，因本机 `frida` 包缺失返回 `capability_unavailable`，说明提供器路由和错误传播生效，但 Frida 运行时结果仍需安装依赖后在真实目标上验收。
 2. 用真实模型路由运行较长的 REA/Craft/Hybrid 工作流，验证子智能体隔离预设、产物契约、独立验证和成本/时间上限；本地测试使用固定 DSH Agent 与模拟模型响应。
 3. 在目标机器执行容器隔离构建、真实 Docker 镜像摘要、清理与产物导出验收；本地 CI 仅证明已有容器作业通过。
-4. 可通过 ForgeService 的 workspaceLockDbPath 配置共享 SQLite 工作区租约锁，见 [跨进程工作区锁](PROCESS_LOCKS.md)。默认锁和资源额度仍为进程内机制。严格防止过期写入需要写入端校验 fencing token。
+4. 可通过 ForgeService 或插件配置 workspaceLockDbPath 使用共享 SQLite 租约锁。受控工作区写入支持 fencing 校验，直接文件系统写入仍需隔离，见 [跨进程工作区锁](PROCESS_LOCKS.md)。默认锁和资源并发额度仍为进程内机制。
 5. Knowledge 向量检索需要宿主提供 embedding Provider；当前未配置时降级到词法/图检索，不伪造语义召回。
 
 ## 4. 测试入口
@@ -70,4 +70,10 @@ node tests/real-dsh/plugin-smoke.mjs
 node scripts/secret-scan.mjs
 ```
 
-运行 `npm run check` 当前 **431/431** 通过。真实 DSH 测试需要先安装 `tests/real-dsh` 的固定依赖；容器测试见 [隔离构建](CONTAINER_BUILD.md)。明确保留的边界：不是 OS 沙箱；未实现完整事件重放/历史 checkpoint 回滚；未默认注册容器 Adapter；真实目标上的外部服务结果、真实模型、目标机器 Docker 与跨进程锁需单独完成。
+运行 `npm run check` 当前 **442/442** 通过。真实 DSH 测试需要先安装 `tests/real-dsh` 的固定依赖；容器测试见 [隔离构建](CONTAINER_BUILD.md)。明确保留的边界包括 OS 沙箱、完整事件重放与历史 checkpoint 回滚。容器 Adapter 未默认注册，真实目标上的外部服务结果、真实模型与目标机器 Docker 仍需单独验收。
+
+## 5. 后续改进
+
+- 跨进程租约支持受控文件发布时的 fencing 校验，详见 [跨进程工作区锁](PROCESS_LOCKS.md)。直接文件系统写入仍需隔离。
+- 可选 [执行费用预算](EXECUTION_BUDGET.md) 支持跨进程持久化预留、结算和超额拒绝。宿主须提供可执行费用上限的适配器，DSH 原生执行器尚未声明此能力。
+- 外部分析服务、真实模型长任务、目标机器构建和长期压力测试仍需环境验收。完整事件重放与历史回滚尚未实现。
