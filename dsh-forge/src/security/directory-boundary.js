@@ -62,7 +62,12 @@ export class DirectoryBoundary {
         }
         let info
         if (this.#anchored) {
-          const handle = await open(next, flags)
+          let handle
+          try { handle = await open(next, flags) }
+          catch (error) {
+            if (['ELOOP', 'ENOTDIR'].includes(error.code)) throw rejected()
+            throw error
+          }
           handles.push(handle)
           info = await handle.stat()
           current = `/proc/self/fd/${handle.fd}`
