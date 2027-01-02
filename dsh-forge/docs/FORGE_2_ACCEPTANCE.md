@@ -58,7 +58,7 @@
    - 当前桌面 DSH `0.4.1-alpha.1` 热重载 v1.6.1 后，`forge_rea capabilities` 六域均为 `available=true`；`runtime-analysis` → `list_frida_devices` 已实际到达 REA MCP，因本机 `frida` 包缺失返回 `capability_unavailable`，说明提供器路由和错误传播生效，但 Frida 运行时结果仍需安装依赖后在真实目标上验收。
 2. 用真实模型路由运行较长的 REA/Craft/Hybrid 工作流，验证子智能体隔离预设、产物契约、独立验证和成本/时间上限；本地测试使用固定 DSH Agent 与模拟模型响应。
 3. 在目标机器执行容器隔离构建、真实 Docker 镜像摘要、清理与产物导出验收；本地 CI 仅证明已有容器作业通过。
-4. 如需要跨进程工作区互斥，应在宿主层增加文件/数据库分布式锁；当前 `ResourceScheduler`/`WorkspaceWriteLocks` 明确为进程内额度与串行机制。
+4. 可通过 ForgeService 的 workspaceLockDbPath 配置共享 SQLite 工作区租约锁，见 [跨进程工作区锁](PROCESS_LOCKS.md)。默认锁和资源额度仍为进程内机制。严格防止过期写入需要写入端校验 fencing token。
 5. Knowledge 向量检索需要宿主提供 embedding Provider；当前未配置时降级到词法/图检索，不伪造语义召回。
 
 ## 4. 测试入口
