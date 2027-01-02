@@ -30,6 +30,7 @@ import { renderDashboardHtml } from '../ui/dashboard.js'
 import { prepareCraft } from '../engines/craft/prepare.js'
 import { BuildWorkspace } from '../engines/craft/workspace.js'
 import { ResourceScheduler, WorkspaceWriteLocks } from '../security/resources.js'
+import { ProcessWorkspaceLocks } from '../security/process-locks.js'
 
 const EVIDENCE_GATED_STAGES = new Set(['spec', 'build', 'check', 'review', 'deliver'])
 
@@ -149,6 +150,7 @@ export class ForgeService {
   #artifactDirectory = null
   #scheduler
   #workspaceLocks
+  #ownsWorkspaceLocks = false
 
   constructor(options = {}) {
     if (!isObject(options)) throw new TypeError('ForgeService options must be an object')
@@ -185,7 +187,15 @@ export class ForgeService {
     if (typeof this.#scheduler?.acquire !== 'function' || typeof this.#scheduler?.snapshot !== 'function') {
       throw new Error('scheduler must expose acquire() and snapshot()')
     }
-    this.#workspaceLocks = options.workspaceLocks ?? new WorkspaceWriteLocks()
+    if (options.workspaceLocks !== undefined && options.workspaceLockDbPath !== undefined) {
+      throw new Error('Specify either workspaceLocks or workspaceLockDbPath, not both')
+    }
+    if (options.workspaceLockDbPath !== undefined) {
+      if (!nonEmpty(options.workspaceLockDbPath)) throw new Error('Invalid workspaceLockDbPath')
+      mkdirSync(dirname(resolve(options.workspaceLockDbPath)), { recursive: true })
+      this.#workspaceLocks = new ProcessWorkspaceLocks(resolve(options.workspaceLockDbPath))
+      this.#ownsWorkspaceLocks = true
+    } else this.#workspaceLocks = options.workspaceLocks ?? new WorkspaceWriteLocks()
     if (typeof this.#workspaceLocks?.acquire !== 'function' ||
         typeof this.#workspaceLocks?.snapshot !== 'function') {
       throw new Error('workspaceLocks must expose acquire() and snapshot()')
@@ -1475,6 +1485,7 @@ export class ForgeService {
         } catch { /* keep shutdown idempotent */ }
         this.#store = null
       }
+      if (this.#ownsWorkspaceLocks) this.#workspaceLocks.close()
       return { ok: true, adapters }
     })()
     return this.#shutdownPromise

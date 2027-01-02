@@ -289,6 +289,7 @@ export async function runReadyTasks({ store, project, registry, selectAdapter, a
       let adapterCapabilities = null
       let resourceLease = null
       let writeLease = null
+      let lockLost = null
       try {
         if (scheduler !== null) {
           resourceLease = await scheduler.acquire(project, { signal: controller.signal })
@@ -297,6 +298,13 @@ export async function runReadyTasks({ store, project, registry, selectAdapter, a
           ? await raceAbort(() => prepareTask(task), controller.signal) : task
         if (workspaceLocks !== null && writeStageSet.has(adapterTask?.stage)) {
           writeLease = await workspaceLocks.acquire(project, { signal: controller.signal })
+          if (Number.isSafeInteger(writeLease.fence)) execution.workspaceFence = writeLease.fence
+          if (writeLease.signal) {
+            lockLost = () => controller.abort(writeLease.signal.reason ?? new Error('Workspace lock lost'))
+            writeLease.signal.addEventListener('abort', lockLost, { once: true })
+            if (writeLease.signal.aborted) lockLost()
+            controller.signal.throwIfAborted()
+          }
         }
         inputBinding = {
           ...(typeof adapterTask.evidenceBindingDigest === 'string'
@@ -412,7 +420,14 @@ export async function runReadyTasks({ store, project, registry, selectAdapter, a
         results.push({ id: task.id, state: 'succeeded', hash, verified: verification?.independent === true })
       } catch (error) {
         try {
-          if (controller.signal.aborted && (signal?.aborted || timedOut)) {
+          if (controller.signal.aborted && writeLease?.signal?.aborted) {
+            const reason = controller.signal.reason
+            const cancellation = await requestAdapterCancel(adapter, execution, reason, context, cancelGraceMs)
+            store.pause(project, task.id, task.token, {
+              uncertain: !cancellation.confirmed, cancelRequested: true, reason: errorText(reason),
+            })
+            results.push({ id: task.id, state: 'paused', cancelConfirmed: cancellation.confirmed })
+          } else if (controller.signal.aborted && (signal?.aborted || timedOut)) {
             const reason = controller.signal.reason instanceof Error
               ? controller.signal.reason : new Error('Execution aborted')
             if (signal?.aborted) {
@@ -481,6 +496,7 @@ export async function runReadyTasks({ store, project, registry, selectAdapter, a
           results.push({ id: task.id, state: 'uncommitted', error: errorText(transitionError) })
         }
       } finally {
+        if (lockLost) writeLease.signal.removeEventListener('abort', lockLost)
         if (writeLease !== null) writeLease.release()
         if (resourceLease !== null) resourceLease.release()
         clearTimeout(timer)
