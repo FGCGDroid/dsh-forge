@@ -1,0 +1,117 @@
+{
+  "name": "dsh-forge",
+  "version": "1.7.0",
+  "private": true,
+  "type": "module",
+  "description": "深锻（dsh-forge）合集插件：按 DSH Software Intelligence Ecosystem V2.0 规格，把 REA Workbench 2.0 与 Craft Anything Mode 2.0 组合进同一个会话，并提供 Shared Core（Project/Task/Run/Evidence/Artifact/Report）、Security Core（默认拒绝策略、审批绑定、审计）、Adapter 声明层以及 DSH 原生托管子智能体工作流调度。",
+  "author": "FGCGDroid",
+  "license": "MIT",
+  "icon": "./icon.svg",
+  "bin": {
+    "forge": "./src/cli/index.mjs"
+  },
+  "exports": {
+    ".": "./index.js",
+    "./schema": "./src/core/schema.js",
+    "./task": "./src/core/task.js",
+    "./policy": "./src/security/policy.js",
+    "./approval": "./src/security/approval.js",
+    "./audit": "./src/security/audit.js",
+    "./paths": "./src/security/paths.js",
+    "./limits": "./src/security/limits.js",
+    "./resources": "./src/security/resources.js",
+    "./process-locks": "./src/security/process-locks.js",
+    "./execution-budget": "./src/security/execution-budget.js",
+    "./untrusted": "./src/security/untrusted.js",
+    "./adapters": "./src/adapters/index.js",
+    "./registry": "./src/adapters/registry.js",
+    "./report": "./src/reports/report.js",
+    "./logging": "./src/logging/logger.js",
+    "./errors": "./src/errors.js",
+    "./cli": "./src/cli/index.mjs",
+    "./schemas/*": "./schemas/*",
+    "./package.json": "./package.json",
+    "./durable-store": "./src/core/durable-store.js",
+    "./runtime": "./src/orchestration/runtime.js",
+    "./evidence-ledger": "./src/evidence/ledger.js",
+    "./evidence-model": "./src/evidence/model.js",
+    "./workspace": "./src/storage/workspace.js",
+    "./knowledge": "./src/knowledge/store.js",
+    "./ui": "./src/ui/dashboard.js",
+    "./craft-bridge": "./src/evidence/craft-bridge.js",
+    "./build-contract": "./src/evidence/build-contract.js",
+    "./craft": "./src/engines/craft/index.js",
+    "./rea": "./src/engines/rea/index.js",
+    "./craft-prepare": "./src/engines/craft/prepare.js",
+    "./build-workspace": "./src/engines/craft/workspace.js",
+    "./planner": "./src/orchestration/planner.js",
+    "./plan-validator": "./src/orchestration/plan-validator.js",
+    "./forge-service": "./src/orchestration/forge-service.js",
+    "./dsh-native": "./src/orchestration/dsh-native.js",
+    "./dsh-workflow": "./src/orchestration/dsh-workflow.js",
+    "./dsh-rea": "./src/adapters/dsh-rea.js",
+    "./container-build": "./src/adapters/container-build.js",
+    "./tool-executor": "./src/adapters/executor.js",
+    "./adapter-schema": "./src/adapters/schema-validate.js",
+    "./artifact-contract": "./src/core/artifact-contract.js"
+  },
+  "files": [
+    "LICENSE",
+    "index.js",
+    "cordis.patch.yml",
+    "src",
+    "schemas",
+    "scripts",
+    "docs",
+    "examples",
+    "skills",
+    "workflows",
+    "icon.svg",
+    "README.md"
+  ],
+  "scripts": {
+    "fetch-vendors": "node scripts/fetch-vendors.mjs",
+    "validate:patch": "node scripts/validate-patch.mjs",
+    "doctor": "node src/cli/index.mjs doctor",
+    "test": "node --test tests/unit/schema.test.mjs tests/unit/task.test.mjs tests/unit/policy.test.mjs tests/unit/adapters.test.mjs tests/unit/report.test.mjs tests/unit/logging.test.mjs tests/unit/errors.test.mjs tests/security/sec.test.mjs tests/integration/tool.test.mjs tests/integration/cli.test.mjs tests/integration/fixtures.test.mjs tests/integration/apply.test.mjs tests/unit/cli-entry.test.mjs tests/unit/durable-core.test.mjs tests/unit/evidence-ledger.test.mjs tests/unit/evidence-needs.test.mjs tests/unit/evidence-model.test.mjs tests/unit/workspace.test.mjs tests/unit/knowledge.test.mjs tests/unit/dashboard.test.mjs tests/unit/adapter-schema.test.mjs tests/unit/resources.test.mjs tests/unit/plugin-manifest.test.mjs tests/craft/boundary.test.mjs tests/craft/deps-advance.test.mjs tests/craft/explore.test.mjs tests/craft/governance.test.mjs tests/craft/pipeline.test.mjs tests/craft/project-gate.test.mjs tests/craft/requirements.test.mjs tests/craft/root.test.mjs tests/craft/runner-review.test.mjs tests/craft/spec-edit.test.mjs tests/craft/stages.test.mjs tests/craft/task.test.mjs tests/craft/tools.test.mjs tests/craft/gate.test.mjs tests/unit/rea-engine.test.mjs tests/unit/plan-validator.test.mjs tests/unit/dsh-native.test.mjs tests/integration/hybrid.test.mjs tests/integration/planner.test.mjs tests/integration/forge-service.test.mjs tests/integration/runtime-lifecycle.test.mjs tests/integration/runtime-contract.test.mjs tests/integration/dsh-workflow.test.mjs tests/integration/dsh-rea.test.mjs tests/integration/container-build.test.mjs tests/integration/tool-executor.test.mjs tests/unit/process-locks.test.mjs tests/unit/execution-budget.test.mjs tests/unit/workspace-boundary.test.mjs",
+    "test:unit": "node --test tests/unit/schema.test.mjs tests/unit/task.test.mjs tests/unit/policy.test.mjs tests/unit/adapters.test.mjs tests/unit/report.test.mjs tests/unit/logging.test.mjs tests/unit/errors.test.mjs tests/unit/cli-entry.test.mjs tests/unit/durable-core.test.mjs tests/unit/evidence-ledger.test.mjs tests/unit/evidence-needs.test.mjs tests/unit/evidence-model.test.mjs tests/unit/workspace.test.mjs tests/unit/knowledge.test.mjs tests/unit/dashboard.test.mjs tests/unit/adapter-schema.test.mjs tests/unit/resources.test.mjs tests/unit/plugin-manifest.test.mjs tests/unit/rea-engine.test.mjs tests/unit/plan-validator.test.mjs tests/unit/dsh-native.test.mjs tests/unit/process-locks.test.mjs tests/unit/execution-budget.test.mjs tests/unit/workspace-boundary.test.mjs",
+    "test:security": "node --test tests/security/sec.test.mjs",
+    "test:integration": "node --test tests/integration/tool.test.mjs tests/integration/cli.test.mjs tests/integration/fixtures.test.mjs tests/integration/apply.test.mjs tests/integration/hybrid.test.mjs tests/integration/planner.test.mjs tests/integration/forge-service.test.mjs tests/integration/runtime-lifecycle.test.mjs tests/integration/runtime-contract.test.mjs tests/integration/dsh-workflow.test.mjs tests/integration/dsh-rea.test.mjs tests/integration/container-build.test.mjs tests/integration/tool-executor.test.mjs",
+    "check": "npm run validate:patch && npm run check:skills && npm run doctor && npm test",
+    "check:skills": "node scripts/check-skill-dirs.mjs",
+    "test:craft": "node --test tests/craft/boundary.test.mjs tests/craft/deps-advance.test.mjs tests/craft/explore.test.mjs tests/craft/governance.test.mjs tests/craft/pipeline.test.mjs tests/craft/project-gate.test.mjs tests/craft/requirements.test.mjs tests/craft/root.test.mjs tests/craft/runner-review.test.mjs tests/craft/spec-edit.test.mjs tests/craft/stages.test.mjs tests/craft/task.test.mjs tests/craft/tools.test.mjs tests/craft/gate.test.mjs"
+  },
+  "peerDependencies": {
+    "dsh-craft-anything-mode": "^0.11.0",
+    "dsh-rea-workbench": "^1.4.0"
+  },
+  "peerDependenciesMeta": {
+    "dsh-rea-workbench": {
+      "optional": true
+    },
+    "dsh-craft-anything-mode": {
+      "optional": true
+    }
+  },
+  "engines": {
+    "node": ">=22.13.0",
+    "dsh": "^0.4.1-alpha.1"
+  },
+  "keywords": [
+    "dsh",
+    "dsh-plugin",
+    "dsh-bundle",
+    "agent-preset",
+    "reverse-engineering",
+    "clean-room",
+    "evidence"
+  ],
+  "dsh": {
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    }
+  },
+  "devDependencies": {
+    "js-yaml": "^4.3.3"
+  }
+}

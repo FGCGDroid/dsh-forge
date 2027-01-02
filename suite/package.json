@@ -1,0 +1,37 @@
+{
+  "name": "dsh-forge-suite",
+  "version": "2.0.0",
+  "private": true,
+  "type": "module",
+  "description": "深锻合集，包含独立 REA、Craft 与 Forge 2.0 工作流。",
+  "license": "MIT",
+  "engines": {
+    "node": ">=22.13.0"
+  },
+  "dependencies": {
+    "@local/rea-workbench": "file:./rea逆向",
+    "dsh-craft-anything-mode": "file:./复刻模式",
+    "dsh-forge": "file:./dsh-forge"
+  },
+  "devDependencies": {
+    "js-yaml": "^4.3.3"
+  },
+  "scripts": {
+    "link": "node tools/link-workspace.mjs",
+    "check:packaging": "node tools/check-packaging.mjs",
+    "check:links": "node tools/link-workspace.mjs --check",
+    "test:craft": "node --test --test-isolation=none 复刻模式/test/explore.test.mjs 复刻模式/test/requirements.test.mjs 复刻模式/test/spec-edit.test.mjs 复刻模式/test/runner-review.test.mjs 复刻模式/test/tools.test.mjs 复刻模式/test/stages.test.mjs 复刻模式/test/pipeline.test.mjs 复刻模式/test/deps-advance.test.mjs 复刻模式/test/governance.test.mjs 复刻模式/test/task.test.mjs",
+    "test:rea": "node --test --test-isolation=none rea逆向/test/smoke.test.mjs rea逆向/test/policy.test.mjs rea逆向/test/guard.test.mjs",
+    "test": "node tools/run-tests.mjs",
+    "check": "node tools/check-packaging.mjs && node tools/check-presets.mjs && node dsh-forge/scripts/validate-patch.mjs && node tools/run-tests.mjs",
+    "check:presets": "node tools/check-presets.mjs",
+    "test:forge": "npm --prefix dsh-forge test",
+    "test:real-dsh": "node dsh-forge/tests/real-dsh/smoke.mjs && node dsh-forge/tests/real-dsh/plugin-smoke.mjs"
+  },
+  "author": "FGCGDroid",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/FGCGDroid/dsh-forge.git"
+  },
+  "homepage": "https://github.com/FGCGDroid/dsh-forge#readme"
+}

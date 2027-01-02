@@ -1,0 +1,7 @@
+{
+  "meta": {
+    "title": "REA reverse-engineering mode",
+    "description": "Pick the reverse-engineering mode in a new session: a user-first agent with nineteen bundled skills (deep coverage, feature trace, version compare, unknown audit, license analysis, interoperability, detection rules, authorized patching, crypto, protocol, patch-and-sign) and a leaf worker role, plus a toolbox workbench, evidence ledger and creative mode with per-write confirmation."
+  },
+  "nav": "REA workbench"
+}

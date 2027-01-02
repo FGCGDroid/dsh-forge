@@ -1,0 +1,9 @@
+# 统一按 LF 存储，检出时按平台（Windows 上 CRLF）
+* text=auto eol=lf
+
+# 二进制，不做换行转换
+*.png binary
+*.jpg binary
+*.gif binary
+*.tgz binary
+*.ico binary

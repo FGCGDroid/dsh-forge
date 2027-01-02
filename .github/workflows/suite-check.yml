@@ -1,0 +1,30 @@
+name: Suite checks
+on:
+  push:
+    branches: [master]
+    paths: ['suite/**', '.github/workflows/suite-check.yml']
+  pull_request:
+    paths: ['suite/**', '.github/workflows/suite-check.yml']
+permissions:
+  contents: read
+jobs:
+  check:
+    strategy:
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+        node: [22, 24]
+    runs-on: ${{ matrix.os }}
+    defaults:
+      run:
+        working-directory: suite
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: ${{ matrix.node }}
+      - run: npm ci --ignore-scripts --legacy-peer-deps
+      - run: npm run check:links
+      - run: npm run check
+      - run: node dsh-forge/scripts/secret-scan.mjs
+      - run: npm ci --ignore-scripts --prefix dsh-forge/tests/real-dsh
+      - run: npm run test:real-dsh

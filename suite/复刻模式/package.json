@@ -1,0 +1,95 @@
+{
+  "name": "dsh-craft-anything-mode",
+  "version": "0.11.0",
+  "description": "DSH 复刻模式（Craft Anything）：把 storytold/craft-anything 的 Study → Build → Check → Ready 净室复刻闭环做成一档可选预设，带证据记录、量化检查项、硬门禁与项目状态目录",
+  "license": "MIT",
+  "author": "FGCGDroid",
+  "type": "module",
+  "exports": {
+    ".": "./index.js",
+    "./locale/*.json": "./locale/*.json",
+    "./icon": "./icon.svg",
+    "./package.json": "./package.json",
+    "./explore": "./explore.js",
+    "./checkpoint": "./checkpoint.js",
+    "./requirements": "./requirements.js",
+    "./spec": "./spec.js",
+    "./plan": "./plan.js",
+    "./edit": "./edit.js",
+    "./runner": "./runner.js",
+    "./review": "./review.js",
+    "./tools": "./tools.js",
+    "./stages": "./stages.js",
+    "./evidence": "./evidence.js",
+    "./policy": "./policy.js",
+    "./scope": "./scope.js",
+    "./project": "./project.js"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/FGCGDroid/dsh-craft-anything-mode.git"
+  },
+  "homepage": "https://github.com/FGCGDroid/dsh-craft-anything-mode#readme",
+  "bugs": {
+    "url": "https://github.com/FGCGDroid/dsh-craft-anything-mode/issues"
+  },
+  "files": [
+    "index.js",
+    "cordis.patch.yml",
+    "skills",
+    "tools",
+    "locale/*.json",
+    "docs",
+    "icon.svg",
+    "README.md",
+    "CHANGELOG.md",
+    "LICENSE",
+    "explore.js",
+    "checkpoint.js",
+    "requirements.js",
+    "spec.js",
+    "plan.js",
+    "edit.js",
+    "runner.js",
+    "review.js",
+    "tools.js",
+    "stages.js",
+    "evidence.js",
+    "policy.js",
+    "scope.js",
+    "project.js"
+  ],
+  "scripts": {
+    "test": "node --test --test-isolation=none test/explore.test.mjs test/requirements.test.mjs test/spec-edit.test.mjs test/runner-review.test.mjs test/tools.test.mjs test/governance.test.mjs test/stages.test.mjs test/pipeline.test.mjs test/deps-advance.test.mjs test/task.test.mjs",
+    "validate": "node tools/validate.cjs",
+    "verify:pack": "node tools/verify-pack.cjs",
+    "build:tgz": "node -e \"require('node:fs').mkdirSync('dist',{recursive:true})\" && npm pack --pack-destination dist",
+    "ci": "npm run validate && npm run verify:pack"
+  },
+  "keywords": [
+    "dsh",
+    "dsh-plugin",
+    "deepseek-harness",
+    "deepseek-harness-plugin",
+    "agent-preset",
+    "preset",
+    "craft-anything",
+    "clean-room",
+    "replicate",
+    "复刻",
+    "净室",
+    "重建"
+  ],
+  "dsh": {
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    }
+  },
+  "engines": {
+    "dsh": ">=0.2.2-rc.5 <0.3.0-0",
+    "node": ">=20.16"
+  },
+  "devDependencies": {
+    "yaml": "^2.4.2"
+  }
+}

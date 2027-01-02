@@ -273,3 +273,8 @@ pnpm add file:C:/path/to/dsh-forge-1.7.0.tgz
 <sub>上面的演示图由真实 stdout 渲染（`docs/demo/run-demo.log` → `docs/demo/demo.svg`），无需录屏软件即可复现。</sub>
 
 </div>
+
+
+## 深锻合集
+
+独立 REA、Craft 与 Forge 的合集源码和安装说明见 [suite/README.md](suite/README.md)。合集版本通过 suite-v* 标签发布，根目录 Forge 的安装方式保持不变。

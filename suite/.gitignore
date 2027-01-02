@@ -1,0 +1,17 @@
+# 构建产物
+*.tgz
+.build/
+dist/*.tgz
+
+# 依赖
+node_modules/
+
+# 归档的旧仓库
+.git.archived-*/
+
+# 分析工作区（提取出的样本内容，不入库：可能是第三方受版权保护的应用）
+.sie-work/
+
+# 系统杂物
+.DS_Store
+Thumbs.db

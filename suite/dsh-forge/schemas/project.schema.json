@@ -1,0 +1,49 @@
+{
+  "$id": "https://github.com/FGCGDroid/rea-workbench/schemas/project.schema.json",
+  "title": "Project",
+  "type": "object",
+  "required": [
+    "schema_version",
+    "id",
+    "name",
+    "mode",
+    "scope",
+    "created_at",
+    "config_version"
+  ],
+  "properties": {
+    "schema_version": {
+      "type": "string",
+      "pattern": "^1\\.[0-9]+$",
+      "description": "主版本必须为 1（§5.4）"
+    },
+    "id": {
+      "type": "string",
+      "pattern": "^[A-Za-z][A-Za-z0-9._:-]*$"
+    },
+    "name": {
+      "type": "string",
+      "minLength": 1
+    },
+    "mode": {
+      "enum": [
+        "clean-room",
+        "deep"
+      ],
+      "description": "模式必须在动工前固定（CRAFT-F-003）"
+    },
+    "scope": {
+      "type": "object",
+      "description": "授权范围；不得自动扩大"
+    },
+    "created_at": {
+      "type": "string",
+      "format": "date-time"
+    },
+    "config_version": {
+      "type": "string",
+      "minLength": 1
+    }
+  },
+  "additionalProperties": false
+}
