@@ -1,32 +1,18 @@
-/**
- * Project workspace layout (FORGE 2.0 §10).
- *
- * SQLite holds structured state; larger project material lives in a bounded
- * workspace directory. This module creates the directory layout and mediates
- * project-file writes: path traversal and symlink escapes are rejected, the
- * original sample directory is never writable, and files are written via a
- * temporary sibling, fsync and content-hash verification before rename.
- */
-
 import { createHash, randomUUID } from 'node:crypto'
-import { lstat, mkdir, open, readFile, readdir, rename, unlink } from 'node:fs/promises'
+import { lstat, mkdir, open, readdir, rename, unlink } from 'node:fs/promises'
 import { constants } from 'node:fs'
-import { isAbsolute, join, relative, resolve, sep } from 'node:path'
+import { isAbsolute, join, resolve } from 'node:path'
+import { checkFileTarget, DirectoryBoundary } from '../security/directory-boundary.js'
 
 export const PROJECT_DIRS = Object.freeze([
   'original', 'capture', 'evidence', 'analysis', 'specifications', 'build',
   'checks', 'checkpoints', 'agents', 'reports',
 ])
 
-const sha256 = (bytes) => createHash('sha256').update(bytes).digest('hex')
-const isInside = (parent, child) => {
-  const rel = relative(parent, child)
-  return rel === '' || (!isAbsolute(rel) && rel !== '..' && !rel.startsWith('..' + sep) && !rel.startsWith('..' + '/'))
-}
+const sha256 = bytes => createHash('sha256').update(bytes).digest('hex')
 
-/** Normalize a project id to a single safe directory name. */
 export function projectDirectoryName(projectId) {
-  if (typeof projectId !== 'string' || projectId.trim() === '') throw new Error('projectId is required')
+  if (typeof projectId !== 'string' || !projectId.trim()) throw new Error('projectId is required')
   const id = projectId.trim()
   if (!/^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/.test(id) || id === '.' || id === '..') {
     throw new Error('Invalid projectId for workspace directory')
@@ -34,141 +20,144 @@ export function projectDirectoryName(projectId) {
   return id
 }
 
+function pathParts(path) {
+  if (typeof path !== 'string' || !path.trim() || /[:\u0000]/.test(path) || isAbsolute(path)) throw new Error('Invalid workspace path')
+  const parts = path.split(/[\\/]/)
+  if (parts.some(part => !part || part === '.' || part === '..')) throw new Error('Invalid workspace path')
+  return parts
+}
+
+/** Mediated project files. Directory identities are pinned after initialization. */
 export class ProjectWorkspace {
-  constructor(baseDir, projectId) {
-    if (typeof baseDir !== 'string' || baseDir.trim() === '') throw new Error('baseDir is required')
+  #base = null
+  #boundary = null
+  #options
+
+  constructor(baseDir, projectId, { requireAnchored = false } = {}) {
+    if (typeof baseDir !== 'string' || !baseDir.trim()) throw new Error('baseDir is required')
     this.baseDir = resolve(baseDir)
     this.projectId = projectId
     this.name = projectDirectoryName(projectId)
     this.root = resolve(this.baseDir, 'projects', this.name)
+    this.#options = { requireAnchored }
   }
 
-  /** Create the layout and (if absent) project.json. Idempotent. */
+  async #attach(create = false) {
+    if (this.#boundary) await this.#boundary.verify()
+    if (!this.#base) {
+      if (create) await mkdir(this.baseDir, { recursive: true })
+      this.#base = await DirectoryBoundary.pin(this.baseDir, this.#options)
+    }
+    await this.#base.withDirectory(['projects', this.name], { create }, async () => {})
+    if (!this.#boundary) this.#boundary = await DirectoryBoundary.pin(this.root, this.#options)
+    await this.#boundary.verify()
+  }
+
+  async #access(parts, create, action) {
+    if (!this.#boundary) await this.#attach(create)
+    return this.#base.withDirectory(['projects', this.name], {}, async (_root, verifyBase) => {
+      return this.#boundary.withDirectory(parts, { create }, async (path, verify) => {
+        const check = async () => { await verifyBase(); await verify() }
+        await check()
+        return action(path, check)
+      })
+    })
+  }
+
   async initialize(metadata = {}) {
-    await mkdir(this.baseDir, { recursive: true })
-    await mkdir(this.root, { recursive: true })
-    for (const dir of PROJECT_DIRS) await mkdir(join(this.root, dir), { recursive: true })
-    const metadataPath = join(this.root, 'project.json')
-    try {
-      await lstat(metadataPath)
-    } catch (error) {
-      if (error.code !== 'ENOENT') throw error
-      const record = {
-        schema_version: '1.0',
-        id: this.projectId,
-        ...metadata,
-      }
+    await this.#attach(true)
+    for (const dir of PROJECT_DIRS) await this.#access([dir], true, async () => {})
+    let exists = true
+    await this.#access([], false, async path => {
+      try { await checkFileTarget(join(path, 'project.json')) }
+      catch (error) { if (error.code !== 'ENOENT') throw error; exists = false }
+    })
+    if (!exists) {
+      const record = { schema_version: '1.0', id: this.projectId, ...metadata }
       await this.writeFile('project.json', JSON.stringify(record, null, 2) + '\n', { allowMetadata: true })
     }
     return this
   }
 
-  /**
-   * Resolve a project-relative path inside the workspace, rejecting absolute
-   * paths, traversal, links and non-regular targets.
-   */
+  /** Returns a checked path for inspection. Use readFile/writeFile for mediated I/O. */
   async resolvePath(relativePath, { createParents = false } = {}) {
-    if (typeof relativePath !== 'string' || relativePath.trim() === '' ||
-        relativePath.includes('\u0000') || relativePath.includes(':') || isAbsolute(relativePath)) {
-      throw new Error('Invalid workspace path')
-    }
-    const parts = relativePath.split(/[\\/]/)
-    if (parts.some((part) => part === '' || part === '.' || part === '..')) {
-      throw new Error('Invalid workspace path')
-    }
-    await lstat(this.root)
-    let current = this.root
-    for (const [index, part] of parts.entries()) {
-      current = join(current, part)
-      const last = index === parts.length - 1
-      let info = null
-      try { info = await lstat(current) } catch (error) {
-        if (error.code !== 'ENOENT') throw error
-        if (!last && createParents) {
-          await mkdir(current)
-          info = await lstat(current)
-        } else if (last && !createParents) {
-          throw new Error('Workspace path does not exist')
-        }
-      }
-      if (info?.isSymbolicLink() || (!last && info && !info.isDirectory()) || (last && info && !info.isFile())) {
-        throw new Error('Links and non-regular workspace targets are forbidden')
-      }
-    }
-    if (!isInside(this.root, current)) throw new Error('Workspace path escapes project root')
-    return current
+    const parts = pathParts(relativePath)
+    await this.#access(parts.slice(0, -1), createParents, async path => {
+      await checkFileTarget(join(path, parts.at(-1)), { allowMissing: createParents })
+    })
+    return join(this.root, ...parts)
   }
 
-  /**
-   * Write one file atomically. original/ is always read-only; project.json can
-   * only be written by initialize().
-   */
   async writeFile(relativePath, content, options = {}) {
     if (options.lease !== undefined && (typeof options.lease?.publishFile !== 'function' || options.lease.key !== this.projectId)) {
       throw new Error('A fenced workspace lease is required')
     }
-    const bytes = Buffer.isBuffer(content) ? content : Buffer.from(String(content), 'utf8')
-    const parts = String(relativePath).split(/[\\/]/)
+    const parts = pathParts(relativePath)
     if (parts[0].toLowerCase() === 'original') throw new Error('original/ is read-only')
-    if (parts.length === 1 && parts[0] === 'project.json' && options.allowMetadata !== true) {
+    if (parts.length === 1 && parts[0].toLowerCase() === 'project.json' && options.allowMetadata !== true) {
       throw new Error('project.json can only be written by initialize()')
     }
-    const target = await this.resolvePath(relativePath, { createParents: true })
-    const temporary = target + '.' + randomUUID() + '.tmp'
-    const expected = sha256(bytes)
-    let handle
-    try {
-      handle = await open(temporary, 'wx')
-      await handle.writeFile(bytes)
-      await handle.sync()
-      await handle.close()
-      handle = null
-      const observed = sha256(await readFile(temporary))
-      if (observed !== expected) throw new Error('Workspace write verification failed')
-      if (options.lease) options.lease.publishFile(temporary, target)
-      else await rename(temporary, target)
-    } catch (error) {
-      await handle?.close().catch(() => {})
-      await unlink(temporary).catch(() => {})
-      throw error
-    }
-    return { path: relativePath, hash: expected, size: bytes.length }
+    const bytes = Buffer.isBuffer(content) ? content : Buffer.from(String(content), 'utf8')
+    const hash = sha256(bytes)
+    await this.#access(parts.slice(0, -1), true, async (path, check) => {
+      const target = join(path, parts.at(-1))
+      await checkFileTarget(target, { allowMissing: true })
+      const temporary = target + '.' + randomUUID() + '.tmp'
+      let handle
+      try {
+        handle = await open(temporary, 'wx+')
+        await handle.writeFile(bytes)
+        await handle.sync()
+        const observed = Buffer.alloc(bytes.length)
+        let offset = 0
+        while (offset < observed.length) {
+          const { bytesRead } = await handle.read(observed, offset, observed.length - offset, offset)
+          if (!bytesRead) break
+          offset += bytesRead
+        }
+        if (offset !== bytes.length || sha256(observed) !== hash) throw new Error('Workspace write verification failed')
+        await handle.close()
+        handle = null
+        await check()
+        if (options.lease) options.lease.publishFile(temporary, target)
+        else await rename(temporary, target)
+      } catch (error) {
+        await handle?.close().catch(() => {})
+        await unlink(temporary).catch(() => {})
+        throw error
+      }
+    })
+    return { path: relativePath, hash, size: bytes.length }
   }
 
   async readFile(relativePath) {
-    const target = await this.resolvePath(relativePath)
-    const handle = await open(target, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0))
-    try {
-      const bytes = await handle.readFile()
-      return { path: relativePath, hash: sha256(bytes), content: bytes }
-    } finally {
-      await handle.close()
-    }
+    const parts = pathParts(relativePath)
+    return this.#access(parts.slice(0, -1), false, async (path, check) => {
+      const target = join(path, parts.at(-1))
+      await checkFileTarget(target)
+      const handle = await open(target, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0))
+      try {
+        const content = await handle.readFile()
+        await check()
+        return { path: relativePath, hash: sha256(content), content }
+      } finally { await handle.close() }
+    })
   }
 
-  /** Verify that a stored file still matches the expected SHA-256. */
-  async verifyFile(relativePath, expectedHash) {
-    const file = await this.readFile(relativePath)
-    return file.hash === expectedHash
-  }
+  async verifyFile(path, expectedHash) { return (await this.readFile(path)).hash === expectedHash }
 
-  /** List regular files recursively inside one top-level area. */
   async listFiles(area) {
     if (!PROJECT_DIRS.includes(area)) throw new Error('Unknown workspace area')
-    const directory = join(this.root, area)
-    const info = await lstat(directory)
-    if (info.isSymbolicLink() || !info.isDirectory()) throw new Error('Workspace area is not a directory')
     const files = []
-    const walk = async (dir, prefix) => {
-      const entries = await readdir(dir, { withFileTypes: true })
+    const walk = async parts => {
+      const entries = await this.#access(parts, false, path => readdir(path, { withFileTypes: true }))
       for (const entry of entries) {
         if (entry.isSymbolicLink()) continue
-        const rel = prefix ? `${prefix}/${entry.name}` : entry.name
-        if (entry.isDirectory()) await walk(join(dir, entry.name), rel)
-        else if (entry.isFile()) files.push(`${area}/${rel}`)
+        if (entry.isDirectory()) await walk([...parts, entry.name])
+        else if (entry.isFile()) files.push([...parts, entry.name].join('/'))
       }
     }
-    await walk(directory, '')
+    await walk([area])
     return files.sort()
   }
 }

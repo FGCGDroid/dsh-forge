@@ -53,7 +53,7 @@ test('independent processes cannot over-reserve a shared budget', { timeout: 300
 
 test('runtime enforces adapter capability and records final usage before verification', async () => {
   const dir = await mkdtemp(join(tmpdir(), 'forge-budget-runtime-'))
-  const budget = new ExecutionBudget(join(dir, 'budget.db'), { limitMicros: 100 })
+  const budget = new ExecutionBudget(join(dir, 'budget.db'), { limitMicros: 100, unit: 'USD' })
   const store = new ForgeStore(':memory:')
   try {
     const registry = new AdapterRegistry()
@@ -66,7 +66,9 @@ test('runtime enforces adapter capability and records final usage before verific
     const project = store.createProject('p')
     store.addTasks(project, [{ id: 'a', title: 'a', stage: 'build' }, { id: 'b', title: 'b', stage: 'build' }])
     const results = await runReadyTasks({ store, project, registry, selectAdapter: () => 'writer', authorize: () => true,
-      concurrency: 1, executionBudget: budget, estimateCostMicros: () => 60, measureCostMicros: ({ output }) => output.cost })
+      concurrency: 1, executionBudget: budget, estimateCostMicros: () => 60,
+      measureCostMicros: ({ task, output }) => ({ amountMicros: output.cost, unit: 'USD', source: 'test-provider', receiptId: task.id }),
+      verifyCostUsage: ({ usage }) => usage.source === 'test-provider' })
     assert.equal(calls, 2)
     assert.ok(results.every(result => result.state === 'succeeded'))
     assert.equal(budget.snapshot(project).spent, 40)
@@ -82,7 +84,7 @@ test('runtime enforces adapter capability and records final usage before verific
 
 test('unknown costs remain reserved and reported overruns fail the task', async () => {
   const dir = await mkdtemp(join(tmpdir(), 'forge-budget-failure-'))
-  const budget = new ExecutionBudget(join(dir, 'budget.db'), { limitMicros: 100 })
+  const budget = new ExecutionBudget(join(dir, 'budget.db'), { limitMicros: 100, unit: 'USD' })
   const store = new ForgeStore(':memory:')
   try {
     const registry = new AdapterRegistry()
@@ -91,9 +93,57 @@ test('unknown costs remain reserved and reported overruns fail the task', async 
     const project = store.createProject('p')
     store.addTasks(project, [{ id: 'a', title: 'a', stage: 'build' }, { id: 'b', title: 'b', stage: 'build' }])
     const results = await runReadyTasks({ store, project, registry, selectAdapter: () => 'writer', authorize: () => true,
-      concurrency: 1, executionBudget: budget, estimateCostMicros: () => 30, measureCostMicros: () => 50 })
+      concurrency: 1, executionBudget: budget, estimateCostMicros: () => 30,
+      measureCostMicros: ({ task }) => ({ amountMicros: 50, unit: 'USD', source: 'test-provider', receiptId: task.id }),
+      verifyCostUsage: () => true })
     assert.ok(results.some(result => result.errorClass === 'budget_overrun'))
     assert.equal(budget.snapshot(project).held, 30)
     assert.equal(budget.snapshot(project).spent, 50)
+  } finally { store.close(); budget.close(); await rm(dir, { recursive: true, force: true }) }
+})
+
+test('units and receipt identity prevent mixed or reused usage', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'forge-budget-unit-'))
+  const path = join(dir, 'budget.db')
+  const budget = new ExecutionBudget(path, { limitMicros: 100, unit: 'USD' })
+  const other = new ExecutionBudget(path, { limitMicros: 100, unit: 'EUR' })
+  try {
+    budget.reserve('p', 'a', 40)
+    budget.reserve('p', 'b', 40)
+    assert.throws(() => other.reserve('p', 'c', 1), { code: 'BUDGET_UNIT_MISMATCH' })
+    const receipt = { amountMicros: 10, unit: 'USD', source: 'provider', receiptId: 'receipt-1' }
+    assert.throws(() => budget.settleUsage('p', 'a', { ...receipt, unit: 'EUR' }), { code: 'BUDGET_USAGE_INVALID' })
+    budget.settleUsage('p', 'a', receipt)
+    budget.settleUsage('p', 'a', receipt)
+    assert.throws(() => budget.settleUsage('p', 'b', receipt), { code: 'BUDGET_USAGE_INVALID' })
+    assert.equal(budget.snapshot('p').held, 40)
+    assert.equal(budget.snapshot('p').unit, 'USD')
+  } finally { other.close(); budget.close(); await rm(dir, { recursive: true, force: true }) }
+})
+
+test('cancelled or unverified executions retain their reservations', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'forge-budget-cancel-'))
+  const budget = new ExecutionBudget(join(dir, 'budget.db'), { limitMicros: 100, unit: 'USD' })
+  const store = new ForgeStore(':memory:')
+  const controller = new AbortController()
+  try {
+    const registry = new AdapterRegistry()
+    registry.register('writer', { enforcesCostLimit: true,
+      execute(task) {
+        if (task.id === 'cancel') { controller.abort(new Error('cancelled')); return new Promise(() => {}) }
+        return {}
+      }, cancel: () => ({ confirmed: true }), verify: () => true })
+    const project = store.createProject('p')
+    store.addTasks(project, [{ id: 'cancel', title: 'cancel', stage: 'build' }])
+    const common = { store, project, registry, selectAdapter: () => 'writer', authorize: () => true,
+      concurrency: 1, executionBudget: budget, estimateCostMicros: () => 20,
+      measureCostMicros: () => ({ amountMicros: 1, unit: 'USD', source: 'provider', receiptId: 'r' }),
+      verifyCostUsage: () => false }
+    const cancelled = await runReadyTasks({ ...common, signal: controller.signal })
+    assert.equal(cancelled[0].state, 'cancelled')
+    store.addTasks(project, [{ id: 'unverified', title: 'unverified', stage: 'build' }])
+    const rejected = await runReadyTasks(common)
+    assert.equal(rejected[0].errorClass, 'budget_usage_invalid')
+    assert.equal(budget.snapshot(project).held, 40)
   } finally { store.close(); budget.close(); await rm(dir, { recursive: true, force: true }) }
 })

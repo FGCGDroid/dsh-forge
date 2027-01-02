@@ -87,7 +87,7 @@ test('createDshNativeAdapter 拒绝缺少父 Agent 或提供器，并在取消�
   const result = new Promise((resolve) => { resultResolve = resolve })
   let disposed = 0
   const subagents = {
-    getProvider: (name) => name === 'spawn' ? { name } : undefined,
+    getProvider: (name) => name === 'spawn' ? { name, capabilities: { agentPreset: true } } : undefined,
     async startActivation(spec) {
       startResolve(spec)
       return {
@@ -101,7 +101,7 @@ test('createDshNativeAdapter 拒绝缺少父 Agent 或提供器，并在取消�
       }
     },
   }
-  const adapter = createDshNativeAdapter({ subagents, rolePresets: { research: 'forge-readonly' } })
+  const adapter = createDshNativeAdapter({ subagents, rolePresets: { research: 'forge-readonly' }, verifyRolePreset: () => true })
   assert.equal(adapter.requiresCallerAgent, true)
   const controller = new AbortController()
   const execution = adapter.execute(task, {
@@ -166,6 +166,7 @@ test('createDshNativeAdapter 将角色映射为 agentPreset 并传给 DSH 托管
     subagents,
     rolePresets: { reviewer: 'forge-readonly' },
     restrictedRoles: ['reviewer'],
+    verifyRolePreset: ({ role, preset }) => role === 'reviewer' && preset === 'forge-readonly',
   })
   const output = await adapter.execute({ ...task, id: 'wf:review', stage: 'review', role: 'reviewer' }, {
     context: { parentAgent: { id: 'parent' } },
@@ -174,4 +175,20 @@ test('createDshNativeAdapter 将角色映射为 agentPreset 并传给 DSH 托管
   assert.equal(specs[0].agentPreset, 'forge-readonly')
   assert.equal(output.text, 'review ok')
   assert.equal(adapter.healthCheck().rolePresets.reviewer, 'forge-readonly')
+})
+
+test('restricted roles require host permission verification and explicit provider preset support', async () => {
+  let starts = 0
+  const provider = { capabilities: { agentPreset: true } }
+  const subagents = { getProvider: () => provider, startActivation: async () => { starts++; throw new Error('must not start') } }
+  const options = { subagents, rolePresets: { research: 'forge-readonly' } }
+  const context = { parentAgent: {} }
+  for (const verifyRolePreset of [undefined, () => false, () => { throw new Error('unavailable') }]) {
+    await assert.rejects(createDshNativeAdapter({ ...options, verifyRolePreset }).execute(task, { context }),
+      { code: 'ROLE_PERMISSIONS_UNVERIFIED' })
+  }
+  delete provider.capabilities.agentPreset
+  await assert.rejects(createDshNativeAdapter({ ...options, verifyRolePreset: () => true }).execute(task, { context }),
+    { code: 'ROLE_PRESET_UNSUPPORTED' })
+  assert.equal(starts, 0)
 })

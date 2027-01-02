@@ -147,6 +147,7 @@ export class ForgeService {
   #independentVerify
   #importRoots = []
   #workspaceRoot = null
+  #workspaceRequireAnchored = false
   #craftAuthorizer = null
   #artifactDirectory = null
   #scheduler
@@ -155,6 +156,7 @@ export class ForgeService {
   #executionBudget = null
   #estimateCostMicros
   #measureCostMicros
+  #verifyCostUsage
 
   constructor(options = {}) {
     if (!isObject(options)) throw new TypeError('ForgeService options must be an object')
@@ -215,6 +217,10 @@ export class ForgeService {
       if (!nonEmpty(options.workspaceRoot)) throw new Error('workspaceRoot must be a non-empty path')
       this.#workspaceRoot = resolve(options.workspaceRoot)
     }
+    if (options.workspaceRequireAnchored !== undefined && typeof options.workspaceRequireAnchored !== 'boolean') {
+      throw new Error('workspaceRequireAnchored must be a boolean')
+    }
+    this.#workspaceRequireAnchored = options.workspaceRequireAnchored === true
     if (options.craftAuthorizer !== undefined) {
       if (typeof options.craftAuthorizer !== 'function') throw new Error('craftAuthorizer must be a function')
       this.#craftAuthorizer = options.craftAuthorizer
@@ -238,17 +244,23 @@ export class ForgeService {
       for (const [name, adapter] of entries) this.#registry.register(name, adapter)
     }
     if (options.budgetDbPath !== undefined || options.budgetLimitMicros !== undefined ||
-        options.estimateCostMicros !== undefined || options.measureCostMicros !== undefined) {
+        options.estimateCostMicros !== undefined || options.measureCostMicros !== undefined ||
+        options.budgetUnit !== undefined || options.verifyCostUsage !== undefined) {
       if (!nonEmpty(options.budgetDbPath) || !Number.isSafeInteger(options.budgetLimitMicros) ||
           options.budgetLimitMicros < 0 || options.budgetLimitMicros > 1_000_000_000_000 ||
           typeof options.estimateCostMicros !== 'function' ||
-          (options.measureCostMicros !== undefined && typeof options.measureCostMicros !== 'function')) {
+          (options.verifyCostUsage !== undefined && (typeof options.verifyCostUsage !== 'function' || options.measureCostMicros === undefined)) ||
+          (options.measureCostMicros !== undefined && (typeof options.measureCostMicros !== 'function' ||
+            typeof options.verifyCostUsage !== 'function' || !options.budgetUnit || options.budgetUnit === 'unspecified'))) {
         throw new Error('Budget requires a database path, limit and cost estimator')
       }
       mkdirSync(dirname(resolve(options.budgetDbPath)), { recursive: true })
-      this.#executionBudget = new ExecutionBudget(resolve(options.budgetDbPath), { limitMicros: options.budgetLimitMicros })
+      this.#executionBudget = new ExecutionBudget(resolve(options.budgetDbPath), {
+        limitMicros: options.budgetLimitMicros, unit: options.budgetUnit,
+      })
       this.#estimateCostMicros = options.estimateCostMicros
       this.#measureCostMicros = options.measureCostMicros
+      this.#verifyCostUsage = options.verifyCostUsage
     }
   }
 
@@ -565,7 +577,7 @@ export class ForgeService {
       })
       if (this.#workspaceRoot !== null) {
         try {
-          await new ProjectWorkspace(this.#workspaceRoot, project).initialize({
+          await new ProjectWorkspace(this.#workspaceRoot, project, { requireAnchored: this.#workspaceRequireAnchored }).initialize({
             name: store.getProject(project)?.name ?? null,
             planMode: plan.mode,
             workflowId: plan.id,
@@ -729,14 +741,14 @@ export class ForgeService {
       try {
         let buildWorkspace = null
         if (record.plan.craft && this.#workspaceRoot !== null) {
-          const workspace = new ProjectWorkspace(this.#workspaceRoot, record.project)
+          const workspace = new ProjectWorkspace(this.#workspaceRoot, record.project, { requireAnchored: this.#workspaceRequireAnchored })
           await workspace.initialize({
             name: store.getProject(record.project)?.name ?? null,
             workflowId: record.workflowId,
             correlationId: record.plan.correlationId,
           })
           buildWorkspace = await new BuildWorkspace(
-            join(workspace.root, 'build'), join(workspace.root, 'capture'),
+            join(workspace.root, 'build'), join(workspace.root, 'capture'), null, { requireAnchored: this.#workspaceRequireAnchored },
           ).initialize()
         }
         record.results = await runReadyTasks({
@@ -830,6 +842,7 @@ export class ForgeService {
           executionBudget: this.#executionBudget,
           estimateCostMicros: this.#estimateCostMicros,
           measureCostMicros: this.#measureCostMicros,
+          verifyCostUsage: this.#verifyCostUsage,
           context: {
             parentAgent: record.parentAgent,
             getDependencyResults: (taskId) => store.getDependencyResults(record.project, taskId),

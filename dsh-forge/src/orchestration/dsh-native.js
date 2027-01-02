@@ -129,6 +129,7 @@ export function createDshNativeAdapter({
   rolePresets = {},
   restrictedRoles = RESTRICTED_AGENT_ROLES,
   strictRoleIsolation = true,
+  verifyRolePreset,
 } = {}) {
   if (!subagents || typeof subagents.startActivation !== 'function' ||
       typeof subagents.getProvider !== 'function') {
@@ -139,6 +140,7 @@ export function createDshNativeAdapter({
   }
   const provider = providerName.trim()
   const presets = normalizeRolePresets(rolePresets)
+  if (verifyRolePreset !== undefined && typeof verifyRolePreset !== 'function') throw new Error('verifyRolePreset must be a function')
   if (!Array.isArray(restrictedRoles) || restrictedRoles.some((role) => typeof role !== 'string' || !role.trim())) {
     throw new Error('restrictedRoles must be an array of role ids')
   }
@@ -152,7 +154,7 @@ export function createDshNativeAdapter({
     describeCapabilities() {
       return {
         execute: true, verify: true, cancel: true, shutdown: true, idempotency: false,
-        roleIsolation: true, strictRoleIsolation: strictRoleIsolation !== false,
+        roleIsolation: typeof verifyRolePreset === 'function', strictRoleIsolation: strictRoleIsolation !== false,
       }
     },
 
@@ -176,10 +178,22 @@ export function createDshNativeAdapter({
         error.code = 'ROLE_PRESET_REQUIRED'
         throw error
       }
-      if (rolePreset && activeProvider.capabilities && activeProvider.capabilities.agentPreset === false) {
+      if (rolePreset && activeProvider.capabilities?.agentPreset !== true) {
         const error = new Error(`DSH subagent provider "${provider}" cannot apply role presets`)
         error.code = 'ROLE_PRESET_UNSUPPORTED'
         throw error
+      }
+      if (restricted.has(task.role) && strictRoleIsolation !== false) {
+        let verified = false
+        if (verifyRolePreset && rolePreset) {
+          try { verified = await verifyRolePreset({ role: task.role, preset: rolePreset, provider: activeProvider, parent, task }) === true }
+          catch { /* verification failure denies activation */ }
+        }
+        if (!verified) {
+          const error = new Error(`Permissions for role "${task.role}" have not been verified by the host`)
+          error.code = 'ROLE_PERMISSIONS_UNVERIFIED'
+          throw error
+        }
       }
       if (signal?.aborted) throw new Error('DSH native task aborted')
       let dependencies = []

@@ -543,11 +543,14 @@ export function apply(ctx, config = {}) {
     ...(options.independentVerify !== undefined ? { independentVerify: options.independentVerify } : {}),
     ...(options.importRoots !== undefined ? { importRoots: options.importRoots } : {}),
     ...(options.workspaceRoot !== undefined ? { workspaceRoot: options.workspaceRoot } : {}),
+    ...(options.workspaceRequireAnchored !== undefined ? { workspaceRequireAnchored: options.workspaceRequireAnchored } : {}),
     ...(options.workspaceLockDbPath !== undefined ? { workspaceLockDbPath: options.workspaceLockDbPath } : {}),
     ...(options.budgetDbPath !== undefined ? { budgetDbPath: options.budgetDbPath } : {}),
     ...(options.budgetLimitMicros !== undefined ? { budgetLimitMicros: options.budgetLimitMicros } : {}),
     ...(options.estimateCostMicros !== undefined ? { estimateCostMicros: options.estimateCostMicros } : {}),
     ...(options.measureCostMicros !== undefined ? { measureCostMicros: options.measureCostMicros } : {}),
+    ...(options.budgetUnit !== undefined ? { budgetUnit: options.budgetUnit } : {}),
+    ...(options.verifyCostUsage !== undefined ? { verifyCostUsage: options.verifyCostUsage } : {}),
     ...(options.craftAuthorizer !== undefined ? { craftAuthorizer: options.craftAuthorizer } : {}),
     ...(options.artifactDirectory !== undefined ? { artifactDirectory: options.artifactDirectory } : {}),
     ...(options.maxConcurrentTasks !== undefined ? { maxConcurrentTasks: options.maxConcurrentTasks } : {}),
@@ -616,6 +619,7 @@ export function apply(ctx, config = {}) {
       rolePresets,
       ...(nativeOptions.restrictedRoles !== undefined ? { restrictedRoles: nativeOptions.restrictedRoles } : {}),
       ...(nativeOptions.strictRoleIsolation !== undefined ? { strictRoleIsolation: nativeOptions.strictRoleIsolation } : {}),
+      ...(nativeOptions.verifyRolePreset !== undefined ? { verifyRolePreset: nativeOptions.verifyRolePreset } : {}),
     }))
     if (!registered.ok) throw new Error(registered.error ?? 'Failed to register dsh-native adapter')
   }

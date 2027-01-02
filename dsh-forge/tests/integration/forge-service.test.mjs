@@ -411,7 +411,7 @@ test('默认 DSH 原生调度：自动使用 dsh-native，在当前父 Agent 下
   const starts = []
   const subagents = {
     getProvider(name) {
-      return name === 'spawn' ? { name } : undefined
+      return name === 'spawn' ? { name, capabilities: { agentPreset: true } } : undefined
     },
     async startActivation(spec) {
       starts.push(spec)
@@ -427,7 +427,8 @@ test('默认 DSH 原生调度：自动使用 dsh-native，在当前父 Agent 下
       }
     },
   }
-  const mounted = mountPlugin({ dbPath, concurrency: 1, timeoutMs: 5000 }, { subagents })
+  const mounted = mountPlugin({ dbPath, concurrency: 1, timeoutMs: 5000,
+    native: { verifyRolePreset: ({ preset }) => preset === 'forge-readonly' } }, { subagents })
   try {
     const parent = { id: 'live-parent-agent' }
     const plan = await mounted.tools.get('forge_plan').execute({
@@ -495,7 +496,7 @@ test('外部 Adapter 兼容：按 role 注册的 Adapter 优先，其余任务�
   const dbPath = join(dir, 'forge.db')
   const starts = []
   const subagents = {
-    getProvider(name) { return name === 'spawn' ? { name } : undefined },
+    getProvider(name) { return name === 'spawn' ? { name, capabilities: { agentPreset: true } } : undefined },
     async startActivation(spec) {
       starts.push(spec)
       return {
@@ -506,7 +507,8 @@ test('外部 Adapter 兼容：按 role 注册的 Adapter 优先，其余任务�
       }
     },
   }
-  const mounted = mountPlugin({ dbPath, concurrency: 1, timeoutMs: 5000 }, { subagents })
+  const mounted = mountPlugin({ dbPath, concurrency: 1, timeoutMs: 5000,
+    native: { verifyRolePreset: ({ preset }) => preset === 'forge-readonly' } }, { subagents })
   try {
     let externalExecuted = 0
     const registered = mounted.service.registerAdapter('research', {

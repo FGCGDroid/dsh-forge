@@ -152,6 +152,8 @@ const NO_AUTO_RETRY = new Set([
   'authorization_denied', 'verification_failed', 'policy', 'validation', 'cancelled', 'timeout',
   'needs_replan', 'evidence_insufficient', 'spec_stale', 'adapter_unavailable',
   'budget_exceeded', 'budget_overrun', 'budget_limit_mismatch', 'budget_duplicate', 'budget_adapter_unsupported',
+  'budget_unit_mismatch', 'budget_usage_invalid',
+  'role_permissions_unverified', 'role_preset_required', 'role_preset_unsupported',
 ])
 const defaultRetryDelay = (_error, task) => Math.min(300000,
   1000 * 2 ** Math.max(0, task.attempt - 1)) + Math.floor(Math.random() * 250)
@@ -210,7 +212,7 @@ export async function runReadyTasks({ store, project, registry, selectAdapter, a
   timeoutMs = 55000, signal, taskIds, maxExecutions = 1000, maxAttempts = 1, shouldRetry, context: baseContext,
   prepareTask, cancelGraceMs = 2000, independentVerify, retryDelayMs = defaultRetryDelay,
   requestCorrelationId = null, scheduler = null, workspaceLocks = null,
-  executionBudget = null, estimateCostMicros, measureCostMicros,
+  executionBudget = null, estimateCostMicros, measureCostMicros, verifyCostUsage,
   writeStages = DEFAULT_WRITE_STAGES }) {
   if (!Number.isInteger(concurrency) || concurrency < 1 || concurrency > 32) throw new Error('Invalid concurrency')
   if (!Number.isSafeInteger(timeoutMs) || timeoutMs < 1 || timeoutMs > 3600000) throw new Error('Invalid timeout')
@@ -238,6 +240,10 @@ export async function runReadyTasks({ store, project, registry, selectAdapter, a
   }
   if (measureCostMicros !== undefined && typeof measureCostMicros !== 'function') {
     throw new Error('measureCostMicros must be a function')
+  }
+  if (measureCostMicros !== undefined && (typeof verifyCostUsage !== 'function' ||
+      typeof executionBudget?.settleUsage !== 'function' || !executionBudget.unit || executionBudget.unit === 'unspecified')) {
+    throw new Error('Measured usage requires an explicit budget unit and trusted receipt verifier')
   }
   if (!Array.isArray(writeStages) || writeStages.some((stage) => typeof stage !== 'string' || !stage.trim())) {
     throw new Error('writeStages must be an array of stage names')
@@ -367,6 +373,7 @@ export async function runReadyTasks({ store, project, registry, selectAdapter, a
           controller.signal.throwIfAborted()
           executionBudget.reserve(project, execution.executionId, reservedCost)
           execution.maxCostMicros = reservedCost
+          execution.costUnit = executionBudget.unit
         }
         const execute = async () => {
           const output = await adapter.execute(adapterTask, {
@@ -376,10 +383,16 @@ export async function runReadyTasks({ store, project, registry, selectAdapter, a
           })
           if (executionBudget !== null) {
             controller.signal.throwIfAborted()
-            const actual = measureCostMicros === undefined ? reservedCost
-              : await measureCostMicros({ project, task: adapterTask, execution, adapterName, output })
-            controller.signal.throwIfAborted()
-            const settlement = executionBudget.settle(project, execution.executionId, actual)
+            let settlement
+            if (measureCostMicros === undefined) {
+              settlement = executionBudget.settle(project, execution.executionId, reservedCost)
+            } else {
+              const usage = await measureCostMicros({ project, task: adapterTask, execution, adapterName, output })
+              const verified = await verifyCostUsage({ project, execution, adapterName, usage })
+              controller.signal.throwIfAborted()
+              if (verified !== true) throw withCode('Unverified provider usage', 'BUDGET_USAGE_INVALID')
+              settlement = executionBudget.settleUsage(project, execution.executionId, usage)
+            }
             if (settlement.overrun) throw withCode('Adapter exceeded its cost limit', 'BUDGET_OVERRUN')
           }
           await validateAdapterOutput(adapter, output, adapterTask, controller.signal,
