@@ -1,6 +1,6 @@
 import { constants } from 'node:fs'
 import { access, lstat, mkdir, open, realpath } from 'node:fs/promises'
-import { join, relative, resolve } from 'node:path'
+import { join, resolve } from 'node:path'
 
 const same = (a, b) => a.dev === b.dev && a.ino === b.ino
 const directory = info => info.isDirectory() && !info.isSymbolicLink()
@@ -20,7 +20,6 @@ export class DirectoryBoundary {
     if (!directory(info)) throw rejected()
     boundary.#identity = info
     boundary.#canonical = await realpath(boundary.path)
-    if (relative(boundary.path, boundary.#canonical) !== '') throw rejected()
     boundary.#anchored = false
     if (process.platform === 'linux' && constants.O_DIRECTORY && constants.O_NOFOLLOW) {
       try { await access('/proc/self/fd'); boundary.#anchored = true } catch { /* portable checks below */ }
