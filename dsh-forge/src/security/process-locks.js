@@ -1,5 +1,6 @@
 import { DatabaseSync } from 'node:sqlite'
 import { randomUUID } from 'node:crypto'
+import { renameSync } from 'node:fs'
 import { setTimeout as delay } from 'node:timers/promises'
 
 /** Cooperative cross-process leases on a shared local SQLite file. */
@@ -62,6 +63,23 @@ export class ProcessWorkspaceLocks {
     const lease = {
       key, fence, signal: controller.signal,
       get released() { return released },
+      // Serialize the final rename with lease acquisition on the same database.
+      // No asynchronous work may occur while the SQLite write lock is held.
+      publishFile: (temporary, target) => {
+        const rejected = () => Object.assign(new Error('Workspace fence rejected'), { code: 'WORKSPACE_FENCE_REJECTED' })
+        if (released || controller.signal.aborted || this.#closed) throw rejected()
+        this.#db.exec('BEGIN IMMEDIATE')
+        try {
+          const row = this.#db.prepare('SELECT 1 FROM workspace_locks WHERE key=? AND owner=? AND fence=? AND expires>?')
+            .get(key, owner, fence, Date.now())
+          if (!row) throw rejected()
+          renameSync(temporary, target)
+          this.#db.exec('COMMIT')
+        } catch (error) {
+          try { this.#db.exec('ROLLBACK') } catch { /* transaction may already be closed */ }
+          throw error
+        }
+      },
       release: () => {
         if (released) return false
         released = true

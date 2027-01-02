@@ -2,7 +2,7 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { fork } from 'node:child_process'
 import { once } from 'node:events'
-import { mkdtemp, rm, readFile, writeFile } from 'node:fs/promises'
+import { mkdtemp, mkdir, rm, readFile, writeFile, readdir } from 'node:fs/promises'
 import { DatabaseSync } from 'node:sqlite'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -10,6 +10,8 @@ import { setTimeout as delay } from 'node:timers/promises'
 import { ProcessWorkspaceLocks } from '../../src/security/process-locks.js'
 import { ForgeStore } from '../../src/core/durable-store.js'
 import { AdapterRegistry, runReadyTasks } from '../../src/orchestration/runtime.js'
+import { ProjectWorkspace } from '../../src/storage/workspace.js'
+import { BuildWorkspace } from '../../src/engines/craft/workspace.js'
 
 test('shared SQLite serializes processes and recovers a crashed owner', { timeout: 10000 }, async () => {
   const dir = await mkdtemp(join(tmpdir(), 'forge-process-lock-'))
@@ -67,6 +69,68 @@ test('expired leases signal their owner and cannot release a newer fence', async
     assert.ok(second.fence > first.fence)
     second.release()
   } finally { db.close(); locks.close(); await rm(dir, { recursive: true, force: true }) }
+})
+
+test('mediated workspace writes reject stale fences before publishing', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'forge-fenced-write-'))
+  const path = join(dir, 'locks.db')
+  const locks = new ProcessWorkspaceLocks(path)
+  const db = new DatabaseSync(path)
+  try {
+    const project = await new ProjectWorkspace(dir, 'project').initialize()
+    const build = await new BuildWorkspace(join(project.root, 'build'), join(project.root, 'capture')).initialize()
+    const first = await locks.acquire('project')
+    const oldBuild = build.withLease(first)
+    await project.writeFile('analysis/result.txt', 'first', { lease: first })
+    const unrelated = await locks.acquire('other')
+    await assert.rejects(project.writeFile('analysis/result.txt', 'wrong project', { lease: unrelated }), /fenced workspace lease/)
+    unrelated.release()
+    await oldBuild.write('app/main.txt', 'first')
+    db.exec("UPDATE workspace_locks SET expires=0 WHERE key='project'")
+    const second = await locks.acquire('project')
+    await assert.rejects(project.writeFile('analysis/result.txt', 'stale', { lease: first }), { code: 'WORKSPACE_FENCE_REJECTED' })
+    await assert.rejects(oldBuild.write('app/main.txt', 'stale'), { code: 'WORKSPACE_FENCE_REJECTED' })
+    assert.equal((await project.readFile('analysis/result.txt')).content.toString(), 'first')
+    assert.equal(await build.read('app/main.txt'), 'first')
+    await project.writeFile('analysis/result.txt', 'second', { lease: second })
+    await build.withLease(second).write('app/main.txt', 'second')
+    first.release()
+    assert.deepEqual(locks.snapshot().locked, ['project'])
+    second.release()
+    await assert.rejects(build.withLease(second).write('app/main.txt', 'released'), { code: 'WORKSPACE_FENCE_REJECTED' })
+    assert.equal(await build.read('app/main.txt'), 'second')
+    assert.deepEqual(await readdir(join(project.root, 'build', 'app')), ['main.txt'])
+  } finally { db.close(); locks.close(); await rm(dir, { recursive: true, force: true }) }
+})
+
+test('runtime supplies a task-scoped fenced build workspace', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'forge-runtime-fence-'))
+  const locks = new ProcessWorkspaceLocks(join(dir, 'locks.db'))
+  const store = new ForgeStore(':memory:')
+  try {
+    await mkdir(join(dir, 'build'))
+    await mkdir(join(dir, 'capture'))
+    const buildWorkspace = await new BuildWorkspace(join(dir, 'build'), join(dir, 'capture')).initialize()
+    const registry = new AdapterRegistry()
+    registry.register('writer', {
+      async execute(_task, { context, execution }) {
+        assert.equal(context.workspaceLease.fence, execution.workspaceFence)
+        assert.notEqual(context.buildWorkspace, buildWorkspace)
+        await context.buildWorkspace.write('app/main.txt', 'verified')
+        return { ok: true }
+      },
+      verify: () => true,
+    })
+    const project = store.createProject('project')
+    store.addTasks(project, [{ id: 'build', title: 'build', stage: 'build' }])
+    const results = await runReadyTasks({ store, project, registry, selectAdapter: () => 'writer',
+      authorize: () => true, workspaceLocks: locks, context: { buildWorkspace },
+      prepareTask: task => ({ ...task, stage: 'build' }),
+    })
+    assert.equal(results[0].state, 'succeeded')
+    assert.equal(await buildWorkspace.read('app/main.txt'), 'verified')
+    assert.deepEqual(locks.snapshot().locked, [])
+  } finally { store.close(); locks.close(); await rm(dir, { recursive: true, force: true }) }
 })
 
 test('four independent writers serialize a shared counter', { timeout: 30000 }, async () => {

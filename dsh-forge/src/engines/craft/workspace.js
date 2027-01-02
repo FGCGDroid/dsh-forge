@@ -10,9 +10,17 @@ const contains = (root, target) => {
 
 /** Mediated file access for trusted build workers. OS isolation is still required for processes. */
 export class BuildWorkspace {
-  constructor(buildRoot, studyRoot) {
+  constructor(buildRoot, studyRoot, lease = null) {
     this.buildRoot = resolve(buildRoot)
     this.studyRoot = resolve(studyRoot)
+    if (lease !== null && typeof lease?.publishFile !== 'function') throw new Error('A fenced workspace lease is required')
+    this.lease = lease
+  }
+  withLease(lease) {
+    if (typeof lease?.publishFile !== 'function') throw new Error('A fenced workspace lease is required')
+    const workspace = new BuildWorkspace(this.buildRoot, this.studyRoot, lease)
+    workspace.root = this.root
+    return workspace
   }
   async initialize() {
     const build = await realpath(this.buildRoot), study = await realpath(this.studyRoot)
@@ -59,7 +67,8 @@ export class BuildWorkspace {
     try {
       await handle.writeFile(content, 'utf8')
       await handle.close()
-      await rename(temporary, target)
+      if (this.lease) this.lease.publishFile(temporary, target)
+      else await rename(temporary, target)
     } catch (error) {
       await handle.close().catch(() => {})
       await unlink(temporary).catch(() => {})
