@@ -3,6 +3,8 @@ import { randomUUID } from 'node:crypto'
 import { renameSync } from 'node:fs'
 import { setTimeout as delay } from 'node:timers/promises'
 
+const SQL_NOW = "CAST(unixepoch('subsec') * 1000 AS INTEGER)"
+
 /** Cooperative cross-process leases on a shared local SQLite file. */
 export class ProcessWorkspaceLocks {
   #db
@@ -29,12 +31,11 @@ export class ProcessWorkspaceLocks {
     const owner = randomUUID()
     while (!this.#closed) {
       signal?.throwIfAborted()
-      const now = Date.now()
       let row
       try {
-        row = this.#db.prepare('INSERT INTO workspace_locks(key,owner,fence,expires) VALUES(?,?,1,?) ' +
+        row = this.#db.prepare(`INSERT INTO workspace_locks(key,owner,fence,expires) VALUES(?,?,1,${SQL_NOW}+?) ` +
           'ON CONFLICT(key) DO UPDATE SET owner=excluded.owner, fence=workspace_locks.fence+1, expires=excluded.expires ' +
-          'WHERE workspace_locks.expires<=? RETURNING fence').get(key, owner, now + this.#leaseMs, now)
+          `WHERE workspace_locks.expires<=${SQL_NOW} RETURNING fence`).get(key, owner, this.#leaseMs)
       } catch (error) {
         if (error.errcode !== 5 && error.errcode !== 6) throw error
       }
@@ -53,9 +54,8 @@ export class ProcessWorkspaceLocks {
     }
     const timer = setInterval(() => {
       try {
-        const now = Date.now()
-        const result = this.#db.prepare('UPDATE workspace_locks SET expires=? ' +
-          'WHERE key=? AND owner=? AND fence=? AND expires>?').run(now + this.#leaseMs, key, owner, fence, now)
+        const result = this.#db.prepare(`UPDATE workspace_locks SET expires=${SQL_NOW}+? ` +
+          `WHERE key=? AND owner=? AND fence=? AND expires>${SQL_NOW}`).run(this.#leaseMs, key, owner, fence)
         if (result.changes !== 1) lose()
       } catch { lose() }
     }, Math.floor(this.#leaseMs / 3))
@@ -85,9 +85,14 @@ export class ProcessWorkspaceLocks {
         released = true
         clearInterval(timer)
         this.#leases.delete(lease)
-        this.#db.prepare('UPDATE workspace_locks SET owner=NULL,expires=0 WHERE key=? AND owner=? AND fence=?')
-          .run(key, owner, fence)
-        return true
+        try {
+          this.#db.prepare('UPDATE workspace_locks SET owner=NULL,expires=0 WHERE key=? AND owner=? AND fence=?')
+            .run(key, owner, fence)
+          return true
+        } catch {
+          lose()
+          return false
+        }
       },
       invalidate: lose,
     }

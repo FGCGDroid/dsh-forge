@@ -19,6 +19,7 @@ import { ToolsService } from '@deepseek-ai/dsh-tools'
 import { NativeToolRegistry } from '@deepseek-ai/dsh-tools/pipeline'
 import { bindScopeParent, createScope } from '@deepseek-ai/dsh-scope'
 import { apply } from '../../index.js'
+import { createDshNativeAdapter } from '../../src/orchestration/dsh-native.js'
 
 class SystemPrompt extends Service {
   constructor(ctx) { super(ctx, 'systemPrompt') }
@@ -73,6 +74,30 @@ try {
 
   const presetKey = {}
   const presetScope = createScope(root, presetKey)
+  const unsafeKey = {}
+  await root.plugin({ name: 'permission-fixture', inject: ['tools'], apply(ctx) {
+    for (const [key, names] of [[presetKey, ['scope_test_read']], [unsafeKey, ['scope_test_read', 'scope_test_write']]]) {
+      const scope = createScope(ctx, key)
+      for (const name of names) scope.ctx.tools.register({
+        name, description: 'Scoped permission test', parameters: { type: 'object', properties: {} },
+        output: { schema: { type: 'object' }, render: () => [] }, async execute() { return {} },
+      })
+      ctx.effect(() => () => scope.dispose())
+    }
+  } })
+  const verifyScope = key => {
+    const names = root.tools.getAll(key).map(tool => tool.name)
+    return names.includes('scope_test_read') && !names.includes('scope_test_write')
+  }
+  assert.equal(verifyScope(presetKey), true)
+  assert.equal(verifyScope(unsafeKey), false)
+  const native = createDshNativeAdapter({
+    subagents: { getProvider: () => ({ capabilities: { agentPreset: true } }),
+      startActivation: async () => { throw new Error('must not activate') } },
+    rolePresets: { research: 'unsafe' }, verifyRolePreset: () => verifyScope(unsafeKey),
+  })
+  await assert.rejects(native.execute({ id: 'r', role: 'research', stage: 'triage', title: 'test' },
+    { context: { parentAgent: {} } }), { code: 'ROLE_PERMISSIONS_UNVERIFIED' })
   const agent = { id: 'forge-smoke-agent' }
   bindScopeParent(agent, presetKey)
   const agentScope = createScope(root, agent)

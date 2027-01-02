@@ -53,6 +53,39 @@ test('closing a lock owner signals its active writers', async () => {
   } finally { locks.close(); await rm(dir, { recursive: true, force: true }) }
 })
 
+test('release under SQLite contention fails closed without throwing', { timeout: 10000 }, async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'forge-lock-busy-'))
+  const path = join(dir, 'locks.db')
+  const locks = new ProcessWorkspaceLocks(path, { leaseMs: 300, pollMs: 10 })
+  const blocker = new DatabaseSync(path)
+  try {
+    const lease = await locks.acquire('project')
+    blocker.exec('BEGIN IMMEDIATE')
+    try {
+      assert.equal(lease.release(), false)
+      assert.equal(lease.signal.aborted, true)
+      assert.throws(() => lease.publishFile('unused', 'unused'), { code: 'WORKSPACE_FENCE_REJECTED' })
+    } finally { blocker.exec('ROLLBACK') }
+    const next = await locks.acquire('project')
+    assert.ok(next.fence > lease.fence)
+    next.release()
+  } finally { blocker.close(); locks.close(); await rm(dir, { recursive: true, force: true }) }
+})
+
+test('closing while waiting rejects acquisition without creating another lease', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'forge-lock-wait-'))
+  const path = join(dir, 'locks.db')
+  const first = new ProcessWorkspaceLocks(path), second = new ProcessWorkspaceLocks(path, { pollMs: 10 })
+  try {
+    const lease = await first.acquire('project')
+    const pending = second.acquire('project')
+    second.close()
+    await assert.rejects(pending, /closed/)
+    assert.equal(lease.signal.aborted, false)
+    lease.release()
+  } finally { first.close(); second.close(); await rm(dir, { recursive: true, force: true }) }
+})
+
 test('expired leases signal their owner and cannot release a newer fence', async () => {
   const dir = await mkdtemp(join(tmpdir(), 'forge-lock-fence-'))
   const path = join(dir, 'locks.db')
